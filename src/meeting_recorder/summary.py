@@ -33,7 +33,8 @@ _DATE_RE = re.compile(
 )
 _WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-_LEAD = re.compile(r"^\s*(?:[-*•] )?")
+_LEAD = re.compile(r"^\s*(?:#+ |[-*•] )?")
+_PREFIX = re.compile(r"^\*\*\[[^\]]*\].*?\*\*")
 
 
 def meeting_date(out_dir: Path) -> date:
@@ -75,11 +76,15 @@ def build_prompt(
 def _wrong_weekday(line: str, d: date) -> bool:
     for m in _DATE_RE.finditer(line):
         month = _MONTHS.index(m[3]) + 1
-        year = d.year + 1 if d.month - month > 6 else d.year
-        try:
-            actual = date(year, month, int(m[2]))
-        except ValueError:
+        cands = []
+        for y in (d.year - 1, d.year, d.year + 1):
+            try:
+                cands.append(date(y, month, int(m[2])))
+            except ValueError:
+                continue
+        if not cands:
             continue
+        actual = min(cands, key=lambda c: abs((c - d).days))
         if _WEEKDAYS[actual.weekday()] != m[1]:
             return True
     return False
@@ -122,23 +127,64 @@ def displayed_summary(out_dir: Path) -> Path | None:
     return None
 
 
+def _split_big(para: str, budget: int, count: Callable[[str], int]) -> list[tuple[str, int]]:
+    """Split one oversized paragraph into pieces that each keep its speaker prefix."""
+    m = _PREFIX.match(para)
+    prefix = m[0] if m else ""
+    rest = para[len(prefix):].strip()
+    pc = count(prefix) if prefix else 0
+    room = max(budget - pc, 1)
+    units: list[str] = []
+    for sent in re.split(r"(?<=[.!?])\s+", rest):
+        if not sent:
+            continue
+        if count(sent) <= room:
+            units.append(sent)
+        else:
+            units.extend(sent.split())
+    pieces: list[tuple[str, int]] = []
+    cur: list[str] = []
+    total = 0
+    for u in units:
+        c = count(u)
+        if cur and total + c > room:
+            pieces.append(((prefix + " " + " ".join(cur)).strip(), pc + total))
+            cur, total = [], 0
+        cur.append(u)
+        total += c
+    if cur:
+        pieces.append(((prefix + " " + " ".join(cur)).strip(), pc + total))
+    return pieces
+
+
 def split_transcript(
     md: str, max_tokens: int, count: Callable[[str], int]
 ) -> list[str]:
     if count(md) <= max_tokens:
         return [md]
     idx = md.find("**[")
-    header = md[:idx] if idx >= 0 else ""
-    paras = [p for p in re.split(r"\n\s*\n", md[max(idx, 0):]) if p.strip()]
+    if idx < 0:
+        return [md]  # header only, nothing to split
+    header = md[:idx]
+    paras = [p for p in re.split(r"\n\s*\n", md[idx:]) if p.strip()]
+    h = count(header) if header else 0
+    budget = max(max_tokens - h, 1)
+    items: list[tuple[str, int]] = []
+    for p in paras:
+        c = count(p)
+        if c > budget:
+            items.extend(_split_big(p, budget, count))
+        else:
+            items.append((p, c))
     parts: list[str] = []
     cur: list[str] = []
-    for p in paras:
-        trial = header + "\n\n".join(cur + [p])
-        if cur and count(trial) > max_tokens:
+    total = 0
+    for text, c in items:
+        if cur and h + total + c > max_tokens:
             parts.append(header + "\n\n".join(cur))
-            cur = [p]
-        else:
-            cur.append(p)
+            cur, total = [], 0
+        cur.append(text)
+        total += c
     if cur:
         parts.append(header + "\n\n".join(cur))
     return parts
