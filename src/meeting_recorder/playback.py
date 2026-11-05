@@ -10,7 +10,9 @@ _BASE = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "error"]
 
 
 def esc(path: Path | str) -> str:
-    return re.sub(r"([\\:',;\[\]])", r"\\\1", str(path))
+    """Escape twice: for the filter option value, then for the filtergraph."""
+    opt = re.sub(r"([\\':])", r"\\\1", str(path))
+    return re.sub(r"([\\',;\[\]])", r"\\\1", opt)
 
 
 def play_cmd(out_dir: Path, t: float) -> list[str] | None:
@@ -56,3 +58,4 @@ class Player:
                 p.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 p.kill()
+                p.wait()

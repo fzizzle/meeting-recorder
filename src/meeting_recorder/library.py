@@ -12,6 +12,7 @@ from . import summary
 TS_RE = re.compile(r"\[(\d{2}):(\d{2}):(\d{2})\]")
 _NAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_(\d{4})(?:_(.*))?$")
 _DUR_RE = re.compile(r"^Duration:\s*(\d{2}:\d{2}:\d{2})", re.M)
+_LABEL_RE = re.compile(r"^\*\*\[[^\]]*\].*?:\*\*\s*")
 _LIVE = {"recording": "● REC", "queued": "queued", "transcribing": "transcribing",
          "summarizing": "summarizing"}
 _MARKERS = ("you.flac", "them.flac", "transcript.md")
@@ -54,7 +55,7 @@ def _parse_name(name: str) -> tuple[datetime | None, str]:
 
 def _duration(d: Path) -> str:
     try:
-        m = _DUR_RE.search((d / "transcript.md").read_text(errors="replace"))
+        m = _DUR_RE.search((d / "transcript.md").read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return "?"
     return m[1] if m else "?"
@@ -103,11 +104,11 @@ def search(root: Path, query: str, limit: int = 200) -> list[Hit]:
     hits: list[Hit] = []
     for m in scan(root, []):
         try:
-            text = (m.path / "transcript.md").read_text(errors="replace")
+            text = (m.path / "transcript.md").read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         for line in text.splitlines():
-            if not line.startswith("**[") or q not in line.casefold():
+            if not line.startswith("**[") or q not in _LABEL_RE.sub("", line, count=1).casefold():
                 continue
             t = TS_RE.search(line)
             if not t:

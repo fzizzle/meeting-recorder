@@ -56,3 +56,13 @@ def test_search_newest_first_and_limit(meetings_root):
     hits = search(meetings_root, "needle")
     assert [h.path.name for h in hits] == ["2026-11-05_1800_teams-call", "2026-11-04_0900_standup"]
     assert len(search(meetings_root, "needle", limit=1)) == 1
+
+
+def test_search_ignores_speaker_label(tmp_path):
+    d = tmp_path / "2026-11-05_1000"
+    d.mkdir()
+    (d / "transcript.md").write_text(
+        "**[00:00:01] You:** hello there\n**[00:00:02] Them:** and you too\n")
+    hits = search(tmp_path, "you")
+    assert [h.ts for h in hits] == ["00:00:02"]
+    assert hits[0].line.startswith("**[00:00:02] Them:**")
