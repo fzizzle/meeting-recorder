@@ -19,11 +19,13 @@ import sys
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
 import numpy as np
 
+from . import notes as notes_mod
 from .engines import SR, open_engine
+from .notes import Note
 
 PARAGRAPH_GAP_S = 4.0
 MAX_PARAGRAPH_S = 60.0
@@ -188,7 +190,9 @@ def _mmss(t: float) -> str:
     return f"{t // 60}:{t % 60:02d}"
 
 
-def write_outputs(segments: list[Segment], out_dir: Path, duration: float) -> Path:
+def write_outputs(
+    segments: list[Segment], out_dir: Path, duration: float, notes: Sequence[Note] = ()
+) -> Path:
     segments.sort(key=lambda s: (s.start, s.speaker))
 
     # Paragraphs: merge consecutive segments from the same speaker.
@@ -211,9 +215,17 @@ def write_outputs(segments: list[Segment], out_dir: Path, duration: float) -> Pa
         "Speakers: You = my microphone, Them = everyone else on the call",
         "",
     ]
+    pending = sorted(notes, key=lambda n: n.t)
+    ni = 0
     for p in paras:
+        # A note before this paragraph's start goes first; on a tie it goes after.
+        while ni < len(pending) and pending[ni].t < p.start:
+            md += [notes_mod.markdown_line(pending[ni]), ""]
+            ni += 1
         md.append(f"**[{_ts(p.start)}] {p.speaker}:** {p.text}")
         md.append("")
+    for n in pending[ni:]:
+        md += [notes_mod.markdown_line(n), ""]
     md_path = out_dir / "transcript.md"
     md_path.write_text("\n".join(md))
 
@@ -275,6 +287,6 @@ def transcribe_dir(
         engine.close()
     sys.stdout.write("\n")
 
-    md_path = write_outputs(segments, out_dir, duration)
+    md_path = write_outputs(segments, out_dir, duration, notes_mod.load(out_dir))
     print(f"Transcribed {_ts(duration)} of audio in {_ts(time.monotonic() - t0)} on {engine.name}")
     return md_path
