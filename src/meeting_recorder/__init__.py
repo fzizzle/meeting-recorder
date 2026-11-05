@@ -24,9 +24,9 @@ def _add_transcribe_opts(p: argparse.ArgumentParser, cfg: dict) -> None:
                    help=f"transcription engine (default {cfg['engine']}: GPU if available)")
 
 
-def _detach(argv: list[str], root: Path) -> int:
-    """Re-run `meet record` in its own session, logging to a file, and return
-    once it is recording."""
+def _spawn_recorder(argv: list[str], root: Path) -> Path | None:
+    """Re-run `meet record` in its own session, logging to a file. Returns the
+    meeting folder once it is recording, or None (log printed to stderr)."""
     root.mkdir(parents=True, exist_ok=True)
     log = root / ".meet-live.log"
     env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
@@ -37,23 +37,36 @@ def _detach(argv: list[str], root: Path) -> int:
             start_new_session=True, env=env,
         )
     for _ in range(100):
-        st = state.read()
-        if st and st.get("pid") == proc.pid and st.get("phase") == "recording":
-            print(f"● Recording in the background → {st['dir']}")
-            print("  meet status -f   live levels        meet stop   stop + transcribe")
-            return 0
+        for st in state.read_all():
+            if st.get("pid") == proc.pid and st.get("phase") == "recording":
+                return Path(st["dir"])
         if proc.poll() is not None:
             break
         time.sleep(0.1)
     print(log.read_text(), file=sys.stderr)
-    return 1
+    return None
+
+
+def _detach(argv: list[str], root: Path) -> int:
+    """Record in the background and return once it is recording."""
+    out_dir = _spawn_recorder(argv, root)
+    if out_dir is None:
+        return 1
+    print(f"● Recording in the background → {out_dir}")
+    print("  meet status -f   live levels        meet stop   stop + transcribe")
+    return 0
+
+
+def _recording_blocker() -> dict | None:
+    """The running recording that prevents starting another, if any."""
+    return state.recording()
 
 
 def cmd_record(args: argparse.Namespace) -> int:
     from . import devices
     from .recorder import BOLD, DIM, RESET, YELLOW, Recorder
 
-    running = state.read()
+    running = _recording_blocker()
     if running:
         print(f"Already {running.get('phase', 'running')} (pid {running['pid']}): {running.get('dir')}\n"
               "Use `meet status` or `meet stop`.", file=sys.stderr)
@@ -89,19 +102,22 @@ def cmd_record(args: argparse.Namespace) -> int:
             return 0 if ok else 1
         return _transcribe(out_dir, args)
     finally:
-        state.clear()
+        state.clear(out_dir)
 
 
 def _transcribe(out_dir: Path, args: argparse.Namespace) -> int:
     from .engines import EngineUnavailable
+    from .gpulock import gpu_lock
     from .recorder import notify
     from .transcribe import transcribe_dir
 
     langs = [l.strip() for l in args.langs.split(",") if l.strip()]
-    state.write(phase="transcribing", dir=str(out_dir), progress="loading model")
     try:
-        md = transcribe_dir(out_dir, args.model, langs, args.engine,
-                            on_status=lambda s: state.write(phase="transcribing", dir=str(out_dir), progress=s))
+        with gpu_lock(out_dir.name, on_wait=lambda h: state.write(
+                out_dir, phase="queued", progress=f"queued (waiting for {h})")):
+            state.write(out_dir, phase="transcribing", progress="loading model")
+            md = transcribe_dir(out_dir, args.model, langs, args.engine,
+                                on_status=lambda s: state.write(out_dir, phase="transcribing", progress=s))
     except KeyboardInterrupt:
         print(f"\nTranscription cancelled. Audio is safe; rerun:  meet transcribe {out_dir}")
         return 130
@@ -110,7 +126,7 @@ def _transcribe(out_dir: Path, args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 1
     finally:
-        state.clear()
+        state.clear(out_dir)
     print(f"\n✓ Transcript: {md}")
     notify("✓ Transcript ready", str(md))
     return 0
@@ -125,38 +141,51 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
-    st = state.read()
-    if not st:
+    st = state.recording()
+    if st:
+        os.kill(st["pid"], signal.SIGINT)
+        print(f"■ Stopping {st.get('dir')} — transcription starts automatically.")
+        return 0
+    others = state.read_all()
+    if not others:
         print("Nothing is recording.")
         return 1
-    if st.get("phase") != "recording" and not args.force:
+    if not args.force:
+        st = others[0]
         print(f"Recording already stopped; now {st.get('phase')}: {st.get('progress', '')}\n"
               "(meet stop --force cancels the transcription; the audio stays safe)")
         return 1
-    os.kill(st["pid"], signal.SIGINT)
-    print(f"■ Stopping {st.get('dir')} — transcription starts automatically.")
+    for st in others:
+        os.kill(st["pid"], signal.SIGINT)
+        print(f"■ Stopping {st.get('dir')} — transcription starts automatically.")
     return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
     from .recorder import _bar
 
+    prev = 0
     try:
         while True:
-            st = state.read()
-            if not st:
+            states = state.read_all()
+            if not states:
                 print("\rNothing is recording.\033[K")
                 return 0
-            if st.get("phase") == "recording":
-                line = (f"● REC {st.get('elapsed', '')}   You {_bar(st.get('you_db', -90))}   "
-                        f"Them {_bar(st.get('them_db', -90))}  {st.get('warning', '')}")
-            else:
-                line = st.get("progress") or st.get("phase", "")
-            sys.stdout.write(f"\r{line}\033[K")
+            lines = []
+            for st in states:
+                if st.get("phase") == "recording":
+                    line = (f"● REC {st.get('elapsed', '')}   You {_bar(st.get('you_db', -90))}   "
+                            f"Them {_bar(st.get('them_db', -90))}  {st.get('warning', '')}")
+                else:
+                    line = st.get("progress") or st.get("phase", "")
+                lines.append(f"{Path(st.get('dir', '')).name}  {line}")
+            if prev:
+                sys.stdout.write(f"\033[{prev}F\033[J")
+            sys.stdout.write("".join(f"{ln}\033[K\n" for ln in lines))
             sys.stdout.flush()
             if not args.follow:
-                print(f"\n{st.get('dir', '')}")
                 return 0
+            prev = len(lines)
             time.sleep(0.5)
     except KeyboardInterrupt:
         print()

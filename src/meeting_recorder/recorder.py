@@ -127,6 +127,7 @@ class Recorder:
         signal.signal(signal.SIGHUP, lambda *_: interrupted.set())
 
         start = time.monotonic()
+        started_at = time.time()
         self.last_heard = [start, start]
         notify("● Recording meeting", f"Saving to {self.out_dir}")
         sys.stdout.write("\033[?25l")  # hide cursor
@@ -148,7 +149,7 @@ class Recorder:
                         warn = f"  {YELLOW}no {label} for {int(quiet // 60)}m{RESET}"
                         break
                 state.write(
-                    phase="recording", dir=str(self.out_dir), elapsed=_fmt_elapsed(elapsed),
+                    self.out_dir, phase="recording", started_at=started_at, elapsed=_fmt_elapsed(elapsed),
                     you_db=round(self.levels[0], 1), them_db=round(self.levels[1], 1),
                     warning=re.sub(r"\x1b\[[0-9;]*m", "", warn).strip(),
                 )
