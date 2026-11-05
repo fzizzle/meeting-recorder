@@ -130,3 +130,55 @@ def test_summary_off_skips(tmp_path, empty_llama, monkeypatch):
     _fake_transcribe(monkeypatch)
     assert meeting_recorder._transcribe(d, _args(summary="off")) == 0
     assert not list(d.glob("summary*"))
+
+
+def test_startup_interrupt_stops_server(tmp_path, fake_llama, monkeypatch):
+    model, _ = fake_llama
+    procs = []
+    real_popen = llm.subprocess.Popen
+
+    def spy(*a, **k):
+        p = real_popen(*a, **k)
+        procs.append(p)
+        return p
+
+    def boom(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(llm.subprocess, "Popen", spy)
+    monkeypatch.setattr(llm.urllib.request, "urlopen", boom)
+    with pytest.raises(KeyboardInterrupt):
+        llm.LlmServer(model, tmp_path / "log")
+    assert procs and procs[0].poll() is not None
+
+
+@pytest.mark.parametrize("mode", ["no_choices", "null_content"])
+def test_malformed_reply_keeps_exit_zero(tmp_path, fake_llama, monkeypatch, mode):
+    import meeting_recorder
+
+    model, _ = fake_llama
+    monkeypatch.setenv("FAKE_LLAMA_MODE", mode)
+    d = tmp_path / "2026-11-05_1800_x"
+    d.mkdir()
+    (d / "you.flac").write_bytes(b"")
+    _fake_transcribe(monkeypatch)
+    assert meeting_recorder._transcribe(d, _args(llm_model=str(model))) == 0
+    assert (d / "summary.unavailable").exists()
+    assert not (d / "summary.md").exists()
+
+
+def test_think_block_is_stripped(tmp_path, fake_llama, monkeypatch):
+    model, _ = fake_llama
+    monkeypatch.setenv("FAKE_LLAMA_MODE", "think")
+    out = llm.summarize_dir(_meeting(tmp_path), model)
+    assert "<think>" not in out.read_text()
+    assert "## Dates and deadlines" in out.read_text()
+
+
+def test_empty_reply_writes_nothing(tmp_path, fake_llama, monkeypatch):
+    model, _ = fake_llama
+    monkeypatch.setenv("FAKE_LLAMA_MODE", "empty")
+    d = _meeting(tmp_path)
+    with pytest.raises(llm.LlmUnavailable, match="empty summary"):
+        llm.summarize_dir(d, model)
+    assert not (d / "summary.md").exists()

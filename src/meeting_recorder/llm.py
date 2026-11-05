@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 import urllib.error
@@ -41,27 +42,32 @@ class LlmServer:
         self.port = _free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
-        with open(log_path, "w") as log:
-            try:
-                self.proc = subprocess.Popen(
-                    [str(server), "-m", str(model_path), "--host", "127.0.0.1",
-                     "--port", str(self.port), *SERVER_ARGS],
-                    stdout=log, stderr=subprocess.STDOUT, env=env,
-                )
-            except OSError as e:
-                raise LlmUnavailable(f"cannot start llama-server: {e}") from e
-        deadline = time.monotonic() + 120
-        while time.monotonic() < deadline:
-            if self.proc.poll() is not None:
-                raise LlmUnavailable(f"llama-server exited (code {self.proc.returncode})")
-            try:
-                urllib.request.urlopen(self.url + "/health", timeout=1)
-                break
-            except (urllib.error.URLError, ConnectionError, OSError):
-                time.sleep(0.3)
-        else:
+        self.proc = None
+        try:
+            with open(log_path, "w") as log:
+                try:
+                    self.proc = subprocess.Popen(
+                        [str(server), "-m", str(model_path), "--host", "127.0.0.1",
+                         "--port", str(self.port), *SERVER_ARGS],
+                        stdout=log, stderr=subprocess.STDOUT, env=env,
+                    )
+                except OSError as e:
+                    raise LlmUnavailable(f"cannot start llama-server: {e}") from e
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                if self.proc.poll() is not None:
+                    raise LlmUnavailable(f"llama-server exited (code {self.proc.returncode})")
+                try:
+                    with urllib.request.urlopen(self.url + "/health", timeout=1):
+                        pass
+                    break
+                except (urllib.error.URLError, ConnectionError, OSError):
+                    time.sleep(0.3)
+            else:
+                raise LlmUnavailable("llama-server did not start within 120 s")
+        except BaseException:
             self.close()
-            raise LlmUnavailable("llama-server did not start within 120 s")
+            raise
 
     def _post(self, path: str, payload: dict) -> dict:
         req = urllib.request.Request(
@@ -74,13 +80,17 @@ class LlmServer:
     def complete(self, prompt: str) -> str:
         res = self._post("/v1/chat/completions",
                          {"messages": [{"role": "user", "content": prompt}], **REQUEST})
-        return res["choices"][0]["message"]["content"].strip()
+        text = re.sub(r"\A\s*<think>.*?</think>", "", res["choices"][0]["message"]["content"],
+                      flags=re.DOTALL).strip()
+        if not text:
+            raise LlmUnavailable("empty summary")
+        return text
 
     def count_tokens(self, text: str) -> int:
         return len(self._post("/tokenize", {"content": text})["tokens"])
 
     def close(self) -> None:
-        if self.proc.poll() is None:
+        if self.proc is not None and self.proc.poll() is None:
             self.proc.terminate()
             try:
                 self.proc.wait(timeout=10)

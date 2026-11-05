@@ -112,7 +112,7 @@ def cmd_record(args: argparse.Namespace) -> int:
 def _transcribe(out_dir: Path, args: argparse.Namespace) -> int:
     from .engines import EngineUnavailable
     from .gpulock import gpu_lock
-    from .llm import LlmUnavailable, summarize_dir
+    from .llm import summarize_dir
     from .recorder import notify
     from .transcribe import transcribe_dir
 
@@ -133,7 +133,7 @@ def _transcribe(out_dir: Path, args: argparse.Namespace) -> int:
                 except KeyboardInterrupt:
                     print(f"\nSummary cancelled; rerun:  meet transcribe {out_dir}")
                     return 130
-                except (LlmUnavailable, OSError) as e:
+                except Exception as e:
                     (out_dir / "summary.unavailable").write_text(f"{e}\n", encoding="utf-8")
                     print(f"summary unavailable: {e}; run scripts/build-llama-vulkan.sh", file=sys.stderr)
     except KeyboardInterrupt:

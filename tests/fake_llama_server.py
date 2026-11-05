@@ -33,7 +33,17 @@ class H(BaseHTTPRequestHandler):
         else:
             with open(os.environ["FAKE_LLAMA_REC"], "a") as f:
                 f.write(json.dumps(req) + "\n")
-            self._send({"choices": [{"message": {"content": f"  {REPLY}\n"}}]})
+            mode = os.environ.get("FAKE_LLAMA_MODE", "")
+            if mode == "no_choices":
+                self._send({"choices": []})
+            elif mode == "null_content":
+                self._send({"choices": [{"message": {"content": None}}]})
+            elif mode == "empty":
+                self._send({"choices": [{"message": {"content": "  \n"}}]})
+            elif mode == "think":
+                self._send({"choices": [{"message": {"content": f"<think>x</think>\n\n{REPLY}"}}]})
+            else:
+                self._send({"choices": [{"message": {"content": f"  {REPLY}\n"}}]})
 
 
 port = int(sys.argv[sys.argv.index("--port") + 1])
