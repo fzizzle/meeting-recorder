@@ -8,6 +8,7 @@ Besides the files, ffmpeg streams a low-rate 2-channel PCM copy
 from __future__ import annotations
 
 import math
+import re
 import os
 import shutil
 import signal
@@ -18,6 +19,8 @@ import time
 from pathlib import Path
 
 import numpy as np
+
+from . import state
 
 METER_RATE = 8000
 METER_CHUNK = METER_RATE // 10  # 100 ms of frames
@@ -144,6 +147,11 @@ class Recorder:
                     if quiet > 60:
                         warn = f"  {YELLOW}no {label} for {int(quiet // 60)}m{RESET}"
                         break
+                state.write(
+                    phase="recording", dir=str(self.out_dir), elapsed=_fmt_elapsed(elapsed),
+                    you_db=round(self.levels[0], 1), them_db=round(self.levels[1], 1),
+                    warning=re.sub(r"\x1b\[[0-9;]*m", "", warn).strip(),
+                )
                 line = (
                     f"\r{dot} {BOLD}{_fmt_elapsed(elapsed)}{RESET}   "
                     f"You {_bar(self.levels[0])}   Them {_bar(self.levels[1])}"

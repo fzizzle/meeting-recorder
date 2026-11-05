@@ -10,6 +10,10 @@ timestamped transcript. Everything runs locally: no cloud, no accounts.
 ```sh
 meet                     # start recording (Ctrl+C to stop, then it transcribes)
 meet "client sync"       # same, with a name in the folder
+meet -d "client sync"    # record in the background ...
+meet status -f           # ... watch live levels from any terminal
+meet stop                # ... stop it (transcription starts automatically)
+meet use-headset         # save your headset as the default mic + call output
 meet devices             # list mics / outputs
 meet transcribe ~/Meetings/2026-11-05_1430   # re-run transcription on a folder
 ```
@@ -40,10 +44,12 @@ Each meeting gets a folder in `~/Meetings/`:
 * **Recording:** one `ffmpeg` process reads the default mic and the default
   output's monitor from PipeWire/PulseAudio and writes two FLAC files. Packets
   are flushed continuously, so a crash loses at most a fraction of a second.
-* **Transcription:** [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
-  `large-v3-turbo` (int8, CPU), about 4× real time on a Ryzen 7 7800X3D
-  (a 1-hour call takes ~15 min to transcribe).
-  * Speech is split at pauses (Silero VAD) into utterances of up to 20 s.
+* **Transcription engine:** `large-v3-turbo` on the **GPU** via
+  [whisper.cpp](https://github.com/ggml-org/whisper.cpp) + Vulkan (`whisper-server`,
+  model kept loaded): about 17× real time on an RX 9070 XT, so a 20-minute call takes
+  ~1¼ min. Falls back to [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
+  on the CPU (~1.5–4× real time) if the GPU build is missing. `--engine gpu|cpu` forces one.
+  * Speech is split at pauses (Silero VAD) into utterances of up to 20 s, each decoded on its own.
   * Language is detected per utterance and restricted to English or French,
     so mixed-language meetings stay in the language spoken (not translated).
   * Repair pass: if Whisper skips the end of an utterance (it happens when the
@@ -54,18 +60,27 @@ Each meeting gets a folder in `~/Meetings/`:
 
 | flag | env | default |
 | --- | --- | --- |
+| `--mic` | `MEET_MIC` | system default mic (or `meet use-headset`) |
+| `--output` | `MEET_OUTPUT` | system default output's monitor |
+| `--engine` | `MEET_ENGINE` | `auto` (GPU if available, else CPU) |
 | `--model` | `MEET_MODEL` | `large-v3-turbo` (try `large-v3` for max accuracy, ~2–3× slower) |
 | `--langs` | `MEET_LANGS` | `en,fr` |
 | `--dir` | `MEET_DIR` | `~/Meetings` |
 | `--no-transcribe` | | transcribe later with `meet transcribe` |
 
+Settings can also live in `~/.config/meet/config.toml` (`mic`, `output`, `engine`,
+`model`, `langs`, `dir`); flags override env vars, which override the file.
+
 ## Install
 
 ```sh
-uv tool install -e .     # puts `meet` in ~/.local/bin
+uv tool install -e .                 # puts `meet` in ~/.local/bin
+scripts/build-whisper-vulkan.sh      # GPU engine: builds whisper.cpp + Vulkan (no sudo), downloads the model
 ```
 
-The Whisper model (~1.6 GB) is downloaded on first use to `~/.cache/huggingface`.
+Without the GPU build, `meet` uses the CPU engine; its model (~1.6 GB) downloads on
+first use to `~/.cache/huggingface`. The GPU build lives in `~/.local/src/whisper.cpp`
+(override with `MEET_WHISPER_CPP`).
 
 ## Known limits
 

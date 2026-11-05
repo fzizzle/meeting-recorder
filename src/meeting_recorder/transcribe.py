@@ -1,34 +1,40 @@
-"""Local transcription of you.flac / them.flac with faster-whisper.
+"""Local transcription of you.flac / them.flac.
 
-Speech is split at pauses (Silero VAD) into utterances of <= 20 s. Language
-is detected per utterance and restricted to the allowed set (default en + fr),
-so switching languages mid-meeting is transcribed in the language actually
-spoken rather than translated. Speech Whisper skips is transcribed again.
+Speech is split at pauses (Silero VAD) into utterances of <= 20 s and each
+utterance is decoded on its own, so its language is detected on its own and
+restricted to the allowed set (default en + fr). A language switch between
+speakers is therefore transcribed in the language spoken, not translated.
+Speech that Whisper skips inside an utterance is decoded again separately.
+
+The engine is whisper.cpp on the GPU (Vulkan) when available, else
+faster-whisper on the CPU; see engines.py.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
-SR = 16000
+from .engines import SR, open_engine
+
 PARAGRAPH_GAP_S = 4.0
 MAX_PARAGRAPH_S = 60.0
+MAX_UTTERANCE_S = 20.0
 
 TRACKS = (("you.flac", "You"), ("them.flac", "Them"))
 
 # Phrases Whisper invents on silence/noise (mostly from subtitle training data).
 HALLUCINATIONS = re.compile(
     r"(sous-titr|amara\.org|radio-canada|merci d'avoir regardé|"
-    r"thanks for watching|thank you for watching)",
+    r"thanks for watching|thank you for watching|\[(music|musique|blank_audio)\]|\(music\))",
     re.IGNORECASE,
 )
 # Real in meetings too, so only dropped when Whisper itself doubts there was speech.
@@ -63,37 +69,22 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _is_junk(text: str, prev: str, no_speech_prob: float) -> bool:
+def _is_junk(text: str, prev: str, seg: dict) -> bool:
     if not text or text == prev:
         return True
     if HALLUCINATIONS.search(text) and len(text) < 80:
         return True
-    return bool(WEAK_HALLUCINATIONS.match(text)) and no_speech_prob > 0.4
-
-
-class _AllowedLanguages:
-    """Wraps the CTranslate2 model so Whisper's language detection (run on every
-    ~30 s window when multilingual=True) can only choose allowed languages.
-    Also remembers the last choice so segments can be labelled."""
-
-    def __init__(self, inner, langs: list[str]):
-        self._inner = inner
-        self._allowed = {f"<|{l}|>" for l in langs}
-        self.last = langs[0]
-
-    def detect_language(self, *args, **kwargs):
-        results = self._inner.detect_language(*args, **kwargs)
-        filtered = [[t for t in r if t[0] in self._allowed] or r for r in results]
-        self.last = filtered[0][0][0][2:-2]
-        return filtered
-
-    def __getattr__(self, name):
-        return getattr(self._inner, name)
+    if seg["no_speech_prob"] > 0.8 and seg["avg_logprob"] < -1.0:
+        return True
+    if WEAK_HALLUCINATIONS.match(text) and seg["no_speech_prob"] > 0.4:
+        return True
+    # Very short, low-confidence lines ("I don't know." out of noise).
+    return len(text.split()) <= 3 and seg["avg_logprob"] < -1.0 and seg["no_speech_prob"] > 0.3
 
 
 def _suspicious(seg: Segment) -> bool:
     """A long segment with very little text usually means Whisper skipped or
-    summarised speech (typically when a window mixes two languages)."""
+    summarised speech."""
     d = seg.end - seg.start
     return d > 8 and len(seg.text) / d < 4
 
@@ -108,13 +99,18 @@ def _speech_regions(audio: np.ndarray, min_silence_ms: int = 500, max_s: float =
     return [(r["start"], r["end"]) for r in regions]
 
 
-def _utterances(audio: np.ndarray) -> list[tuple[int, int]]:
-    """Split speech at pauses >= 0.4 s (speaker turns nearly always have one),
-    so each piece is (almost always) a single language. Tiny fragments are
-    attached to a neighbour to limit per-piece overhead."""
+def utterances(audio: np.ndarray, pack_short: bool) -> list[tuple[int, int]]:
+    """Split speech at pauses >= 0.4 s (speaker turns nearly always have one).
+    With pack_short, fragments under 2 s are attached to a neighbour to save
+    per-utterance overhead (needed on CPU, not on GPU)."""
     out: list[list[int]] = []
-    for a, b in _speech_regions(audio, min_silence_ms=400, max_s=20.0):
-        if out and (out[-1][1] - out[-1][0]) / SR < 2.0 and (a - out[-1][1]) / SR < 1.0 and (b - out[-1][0]) / SR <= 20:
+    for a, b in _speech_regions(audio, min_silence_ms=400, max_s=MAX_UTTERANCE_S):
+        if (
+            pack_short and out
+            and (out[-1][1] - out[-1][0]) / SR < 2.0
+            and (a - out[-1][1]) / SR < 1.0
+            and (b - out[-1][0]) / SR <= MAX_UTTERANCE_S
+        ):
             out[-1][1] = b
         else:
             out.append([a, b])
@@ -146,65 +142,37 @@ def _uncovered(regions: list[tuple[int, int]], segs: list[Segment], offset: floa
 
 
 class _Track:
-    def __init__(self, model, audio: np.ndarray, speaker: str, langs: list[str]):
-        self.model, self.audio, self.speaker, self.langs = model, audio, speaker, langs
-        self.multi = len(langs) > 1
-        self.detector = model.model if isinstance(model.model, _AllowedLanguages) else None
+    def __init__(self, engine, audio: np.ndarray, speaker: str, langs: list[str]):
+        self.engine, self.audio, self.speaker = engine, audio, speaker
+        self.prev_lang = langs[0]
         self.prev_text = ""
 
-    def _decode(self, audio: np.ndarray, offset: float, vad: bool, progress: bool = False):
-        segs, _ = self.model.transcribe(
-            audio,
-            language=None if self.multi else self.langs[0],
-            multilingual=self.multi,
-            beam_size=5,
-            condition_on_previous_text=False,
-            vad_filter=vad,
-            vad_parameters=dict(min_silence_duration_ms=500, speech_pad_ms=200) if vad else None,
-        )
-        out: list[Segment] = []
-        total = len(audio) / SR or 1.0
-        t0 = time.monotonic()
-        for s in segs:  # generator: decoding happens while iterating
-            lang = self.detector.last if (self.multi and self.detector) else self.langs[0]
-            text = _clean(s.text)
-            if not (s.no_speech_prob > 0.8 and s.avg_logprob < -1.0) and not _is_junk(text, self.prev_text, s.no_speech_prob):
-                self.prev_text = text
-                out.append(Segment(round(offset + s.start, 2), round(offset + s.end, 2), self.speaker, lang, text))
-            if progress:
-                rate = s.end / max(time.monotonic() - t0, 1e-6)
-                sys.stdout.write(f"\r  {self.speaker:<4} {min(100.0, 100 * s.end / total):5.1f}%  ({rate:4.1f}× realtime)\033[K")
-                sys.stdout.flush()
-        return out
-
     def span(self, a: int, b: int, depth: int = 0) -> list[Segment]:
-        """Transcribe audio[a:b] on its own; recurse into any speech it skipped."""
+        """Decode audio[a:b] on its own; recurse into any speech it skipped."""
         piece = self.audio[a:b]
-        segs = self._decode(piece, a / SR, vad=False)
+        raw, lang = self.engine.decode(piece, self.prev_lang)
+        self.prev_lang = lang
+        offset = a / SR
+        segs: list[Segment] = []
+        for s in raw:
+            text = _clean(s["text"])
+            if _is_junk(text, self.prev_text, s):
+                continue
+            self.prev_text = text
+            segs.append(Segment(round(offset + s["start"], 2), round(offset + s["end"], 2), self.speaker, lang, text))
         good = [s for s in segs if not _suspicious(s)]
         if depth < 3 and good:
-            for ha, hb in _uncovered(_speech_regions(piece), good, a / SR):
+            for ha, hb in _uncovered(_speech_regions(piece), good, offset):
                 if (ha, hb) != (0, len(piece)):
                     good += self.span(a + ha, a + hb, depth + 1)
         return good or segs
 
-    def run(self) -> list[Segment]:
-        pieces = _utterances(self.audio)
-        total = sum(b - a for a, b in pieces) or 1
-        done, t0 = 0, time.monotonic()
+    def run(self, pieces: list[tuple[int, int]], on_progress: Callable[[int], None]) -> list[Segment]:
         out: list[Segment] = []
         for a, b in pieces:
             out += self.span(a, b)
-            done += b - a
-            rate = (done / SR) / max(time.monotonic() - t0, 1e-6)
-            sys.stdout.write(f"\r  {self.speaker:<4} {100 * done / total:5.1f}%  ({rate:4.1f}× realtime)\033[K")
-            sys.stdout.flush()
-        sys.stdout.write("\n")
+            on_progress(b - a)
         return out
-
-
-def transcribe_track(model, audio: np.ndarray, speaker: str, langs: list[str]) -> list[Segment]:
-    return _Track(model, audio, speaker, langs).run()
 
 
 def _ts(t: float, srt: bool = False) -> str:
@@ -213,6 +181,11 @@ def _ts(t: float, srt: bool = False) -> str:
     if srt:
         return f"{int(h):02d}:{int(m):02d}:{int(s):02d},{int((s % 1) * 1000):03d}"
     return f"{int(h):02d}:{int(m):02d}:{int(s):02d}"
+
+
+def _mmss(t: float) -> str:
+    t = int(t)
+    return f"{t // 60}:{t % 60:02d}"
 
 
 def write_outputs(segments: list[Segment], out_dir: Path, duration: float) -> Path:
@@ -231,9 +204,8 @@ def write_outputs(segments: list[Segment], out_dir: Path, duration: float) -> Pa
             paras.append(Segment(**asdict(s)))
 
     langs = sorted({s.lang for s in segments})
-    title = out_dir.name
     md = [
-        f"# Meeting transcript — {title}",
+        f"# Meeting transcript — {out_dir.name}",
         "",
         f"Duration: {_ts(duration)} · Languages: {', '.join(langs) or '—'} · "
         "Speakers: You = my microphone, Them = everyone else on the call",
@@ -256,27 +228,53 @@ def write_outputs(segments: list[Segment], out_dir: Path, duration: float) -> Pa
     return md_path
 
 
-def transcribe_dir(out_dir: Path, model_name: str, langs: list[str]) -> Path:
-    from faster_whisper import WhisperModel
-
-    print(f"Loading model {model_name} …")
-    threads = max(1, (os.cpu_count() or 2) // 2)
-    model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=threads)
-    if len(langs) > 1:
-        model.model = _AllowedLanguages(model.model, langs)
-
-    t0 = time.monotonic()
-    segments: list[Segment] = []
-    duration = 0.0
+def transcribe_dir(
+    out_dir: Path,
+    model_name: str,
+    langs: list[str],
+    engine_kind: str = "auto",
+    on_status: Callable[[str], None] | None = None,
+) -> Path:
+    tracks = []
     for fname, speaker in TRACKS:
         path = out_dir / fname
-        if not path.exists() or path.stat().st_size == 0:
+        if path.exists() and path.stat().st_size > 0:
+            tracks.append((speaker, load_audio(path)))
+        else:
             print(f"  {speaker:<4} (no {fname}, skipped)")
-            continue
-        audio = load_audio(path)
-        duration = max(duration, len(audio) / SR)
-        segments += transcribe_track(model, audio, speaker, langs)
+
+    print(f"Loading {model_name} …")
+    engine = open_engine(engine_kind, model_name, langs, out_dir)
+    print(f"Engine: {engine.name}")
+
+    t0 = time.monotonic()
+    plan = [(spk, audio, utterances(audio, engine.pack_short_utterances)) for spk, audio in tracks]
+    total = sum(b - a for _, _, pieces in plan for a, b in pieces) or 1
+    done = 0
+    segments: list[Segment] = []
+    duration = max((len(a) / SR for _, a in tracks), default=0.0)
+
+    def progress(speaker: str):
+        def cb(n: int) -> None:
+            nonlocal done
+            done += n
+            el = max(time.monotonic() - t0, 1e-6)
+            rate = (done / SR) / el
+            eta = (total - done) / SR / rate if rate > 0 else 0
+            line = f"{speaker:<4} {100 * done / total:5.1f}%  {rate:4.1f}× realtime  ~{_mmss(eta)} left"
+            sys.stdout.write(f"\r  {line}\033[K")
+            sys.stdout.flush()
+            if on_status:
+                on_status(f"transcribing {line}")
+        return cb
+
+    try:
+        for speaker, audio, pieces in plan:
+            segments += _Track(engine, audio, speaker, langs).run(pieces, progress(speaker))
+    finally:
+        engine.close()
+    sys.stdout.write("\n")
 
     md_path = write_outputs(segments, out_dir, duration)
-    print(f"Transcribed {_ts(duration)} of audio in {_ts(time.monotonic() - t0)}")
+    print(f"Transcribed {_ts(duration)} of audio in {_ts(time.monotonic() - t0)} on {engine.name}")
     return md_path

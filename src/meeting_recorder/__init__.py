@@ -6,22 +6,61 @@ import argparse
 import datetime as dt
 import os
 import re
+import signal
+import subprocess
 import sys
+import time
 from pathlib import Path
 
-DEFAULT_ROOT = Path(os.environ.get("MEET_DIR", Path.home() / "Meetings"))
-DEFAULT_MODEL = os.environ.get("MEET_MODEL", "large-v3-turbo")
-DEFAULT_LANGS = os.environ.get("MEET_LANGS", "en,fr")
+from . import config, state
+
+COMMANDS = {"record", "transcribe", "devices", "stop", "status", "use-headset", "-h", "--help"}
 
 
-def _add_transcribe_opts(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--model", default=DEFAULT_MODEL, help=f"Whisper model (default {DEFAULT_MODEL})")
-    p.add_argument("--langs", default=DEFAULT_LANGS, help=f"allowed languages, comma separated (default {DEFAULT_LANGS})")
+def _add_transcribe_opts(p: argparse.ArgumentParser, cfg: dict) -> None:
+    p.add_argument("--model", default=cfg["model"], help=f"Whisper model (default {cfg['model']})")
+    p.add_argument("--langs", default=cfg["langs"], help=f"allowed languages, comma separated (default {cfg['langs']})")
+    p.add_argument("--engine", default=cfg["engine"], choices=["auto", "gpu", "cpu"],
+                   help=f"transcription engine (default {cfg['engine']}: GPU if available)")
+
+
+def _detach(argv: list[str], root: Path) -> int:
+    """Re-run `meet record` in its own session, logging to a file, and return
+    once it is recording."""
+    root.mkdir(parents=True, exist_ok=True)
+    log = root / ".meet-live.log"
+    env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
+    with open(log, "w") as f:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "meeting_recorder", "record", *argv],
+            stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            start_new_session=True, env=env,
+        )
+    for _ in range(100):
+        st = state.read()
+        if st and st.get("pid") == proc.pid and st.get("phase") == "recording":
+            print(f"● Recording in the background → {st['dir']}")
+            print("  meet status -f   live levels        meet stop   stop + transcribe")
+            return 0
+        if proc.poll() is not None:
+            break
+        time.sleep(0.1)
+    print(log.read_text(), file=sys.stderr)
+    return 1
 
 
 def cmd_record(args: argparse.Namespace) -> int:
     from . import devices
-    from .recorder import BOLD, DIM, RESET, Recorder
+    from .recorder import BOLD, DIM, RESET, YELLOW, Recorder
+
+    running = state.read()
+    if running:
+        print(f"Already {running.get('phase', 'running')} (pid {running['pid']}): {running.get('dir')}\n"
+              "Use `meet status` or `meet stop`.", file=sys.stderr)
+        return 1
+    if args.detach:
+        argv = [a for a in sys.argv[1:] if a not in ("-d", "--detach", "record")]
+        return _detach(argv, args.dir)
 
     mic = args.mic or devices.default_mic()
     monitor = args.output or devices.default_output_monitor()
@@ -34,31 +73,44 @@ def cmd_record(args: argparse.Namespace) -> int:
         out_dir = base.with_name(f"{base.name}-{n}")
         n += 1
 
-    print(f"{BOLD}Mic (You):{RESET}  {devices.describe(mic)}")
+    print(f"{BOLD}Mic (You):{RESET}   {devices.describe(mic)}")
     print(f"{BOLD}Call (Them):{RESET} {devices.describe(monitor)}")
-    print(f"{DIM}Set Zoom/Teams speaker + mic to 'Same as system' (or these devices). "
-          f"Change with --mic / --output, list with: meet devices{RESET}")
-    print(f"{BOLD}Saving to:{RESET}  {out_dir}\n")
+    for w in devices.device_warnings(mic, monitor):
+        print(f"{YELLOW}  ⚠ {w}{RESET}")
+    print(f"{DIM}Set Teams/Zoom speaker + mic to 'Default' / 'Same as system' (or these devices).{RESET}")
+    print(f"{BOLD}Saving to:{RESET}   {out_dir}\n")
 
-    ok = Recorder(mic, monitor, out_dir).run()
-    if not (out_dir / "you.flac").exists() and not (out_dir / "them.flac").exists():
-        return 1
-    if args.no_transcribe:
-        print(f"Transcribe later with:  meet transcribe {out_dir}")
-        return 0 if ok else 1
-    return _transcribe(out_dir, args)
+    try:
+        ok = Recorder(mic, monitor, out_dir).run()
+        if not (out_dir / "you.flac").exists() and not (out_dir / "them.flac").exists():
+            return 1
+        if args.no_transcribe:
+            print(f"Transcribe later with:  meet transcribe {out_dir}")
+            return 0 if ok else 1
+        return _transcribe(out_dir, args)
+    finally:
+        state.clear()
 
 
 def _transcribe(out_dir: Path, args: argparse.Namespace) -> int:
+    from .engines import EngineUnavailable
     from .recorder import notify
     from .transcribe import transcribe_dir
 
     langs = [l.strip() for l in args.langs.split(",") if l.strip()]
+    state.write(phase="transcribing", dir=str(out_dir), progress="loading model")
     try:
-        md = transcribe_dir(out_dir, args.model, langs)
+        md = transcribe_dir(out_dir, args.model, langs, args.engine,
+                            on_status=lambda s: state.write(phase="transcribing", dir=str(out_dir), progress=s))
     except KeyboardInterrupt:
         print(f"\nTranscription cancelled. Audio is safe; rerun:  meet transcribe {out_dir}")
         return 130
+    except EngineUnavailable as e:
+        print(f"GPU engine unavailable: {e}\nRetry with --engine cpu:  meet transcribe --engine cpu {out_dir}",
+              file=sys.stderr)
+        return 1
+    finally:
+        state.clear()
     print(f"\n✓ Transcript: {md}")
     notify("✓ Transcript ready", str(md))
     return 0
@@ -70,6 +122,45 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
         print(f"Not a folder: {out_dir}", file=sys.stderr)
         return 1
     return _transcribe(out_dir, args)
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    st = state.read()
+    if not st:
+        print("Nothing is recording.")
+        return 1
+    if st.get("phase") != "recording" and not args.force:
+        print(f"Recording already stopped; now {st.get('phase')}: {st.get('progress', '')}\n"
+              "(meet stop --force cancels the transcription; the audio stays safe)")
+        return 1
+    os.kill(st["pid"], signal.SIGINT)
+    print(f"■ Stopping {st.get('dir')} — transcription starts automatically.")
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    from .recorder import _bar
+
+    try:
+        while True:
+            st = state.read()
+            if not st:
+                print("\rNothing is recording.\033[K")
+                return 0
+            if st.get("phase") == "recording":
+                line = (f"● REC {st.get('elapsed', '')}   You {_bar(st.get('you_db', -90))}   "
+                        f"Them {_bar(st.get('them_db', -90))}  {st.get('warning', '')}")
+            else:
+                line = st.get("progress") or st.get("phase", "")
+            sys.stdout.write(f"\r{line}\033[K")
+            sys.stdout.flush()
+            if not args.follow:
+                print(f"\n{st.get('dir', '')}")
+                return 0
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        print()
+        return 0
 
 
 def cmd_devices(_: argparse.Namespace) -> int:
@@ -84,32 +175,60 @@ def cmd_devices(_: argparse.Namespace) -> int:
     for s in devices.list_sources():
         if s.is_monitor:
             print(f"  {'*' if s.name == mon else ' '} {s.name}\n      {s.description}")
+    print(f"\n* = system default.  Saved defaults go in {config.CONFIG_FILE}")
+    return 0
+
+
+def cmd_use_headset(_: argparse.Namespace) -> int:
+    from . import devices
+
+    hs = devices.headsets()
+    if not hs:
+        print("No headset (device with both mic and output) found.", file=sys.stderr)
+        return 1
+    mic, monitor, desc = hs[0]
+    path = config.save(mic=mic, output=monitor)
+    print(f"Saved {desc} as mic and call output for `meet` → {path}\n"
+          "Make sure Teams/Zoom also uses this headset for speaker and mic.")
     return 0
 
 
 def main() -> None:
+    cfg = config.load()
     parser = argparse.ArgumentParser(prog="meet", description="Record a meeting and transcribe it locally.")
     sub = parser.add_subparsers(dest="cmd")
 
     rec = sub.add_parser("record", help="record now (default command)")
     rec.add_argument("name", nargs="?", help="optional meeting name for the folder")
-    rec.add_argument("--mic", help="mic source name (default: system default mic)")
-    rec.add_argument("--output", help="output monitor to record call audio from (default: system default output)")
-    rec.add_argument("--dir", type=Path, default=DEFAULT_ROOT, help=f"where to save (default {DEFAULT_ROOT})")
+    rec.add_argument("--mic", default=cfg["mic"], help="mic source name (default: config, else system default)")
+    rec.add_argument("--output", default=cfg["output"],
+                     help="output monitor for call audio (default: config, else system default)")
+    rec.add_argument("--dir", type=Path, default=Path(cfg["dir"]), help=f"where to save (default {cfg['dir']})")
+    rec.add_argument("-d", "--detach", action="store_true",
+                     help="record in the background (then use meet status / meet stop)")
     rec.add_argument("--no-transcribe", action="store_true", help="only record")
-    _add_transcribe_opts(rec)
+    _add_transcribe_opts(rec, cfg)
     rec.set_defaults(func=cmd_record)
 
     tr = sub.add_parser("transcribe", help="(re)transcribe a recorded meeting folder")
     tr.add_argument("folder", type=Path)
-    _add_transcribe_opts(tr)
+    _add_transcribe_opts(tr, cfg)
     tr.set_defaults(func=cmd_transcribe)
 
-    dv = sub.add_parser("devices", help="list audio devices")
-    dv.set_defaults(func=cmd_devices)
+    sp = sub.add_parser("stop", help="stop the running recording (then it transcribes)")
+    sp.add_argument("--force", action="store_true", help="also cancel a running transcription")
+    sp.set_defaults(func=cmd_stop)
+
+    stt = sub.add_parser("status", help="show the running recording / transcription")
+    stt.add_argument("-f", "--follow", action="store_true", help="keep updating (Ctrl+C quits; recording continues)")
+    stt.set_defaults(func=cmd_status)
+
+    sub.add_parser("devices", help="list audio devices").set_defaults(func=cmd_devices)
+    sub.add_parser("use-headset", help="save your headset as default mic + call output").set_defaults(
+        func=cmd_use_headset)
 
     argv = sys.argv[1:]
-    if not argv or argv[0] not in {"record", "transcribe", "devices", "-h", "--help"}:
+    if not argv or argv[0] not in COMMANDS:
         argv = ["record", *argv]
     args = parser.parse_args(argv)
     sys.exit(args.func(args))
