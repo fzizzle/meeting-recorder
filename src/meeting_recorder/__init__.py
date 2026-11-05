@@ -14,7 +14,15 @@ from pathlib import Path
 
 from . import config, state
 
-COMMANDS = {"record", "transcribe", "devices", "stop", "status", "use-headset", "-h", "--help"}
+COMMANDS = {"record", "transcribe", "devices", "stop", "status", "use-headset", "tui", "library", "open",
+            "-h", "--help"}
+
+
+def route(argv: list[str], tty: bool) -> list[str]:
+    """Pick the subcommand: an explicit one, else the TUI on a terminal, else `record`."""
+    if argv and argv[0] in COMMANDS:
+        return argv
+    return ["tui", *argv] if tty else ["record", *argv]
 
 
 def _add_transcribe_opts(p: argparse.ArgumentParser, cfg: dict) -> None:
@@ -26,6 +34,18 @@ def _add_transcribe_opts(p: argparse.ArgumentParser, cfg: dict) -> None:
                    help=f"write a local-LLM summary after transcribing (default {cfg['summary']})")
     p.add_argument("--llm-model", default=cfg["llm_model"], metavar="PATH",
                    help="GGUF model for the summary (default %(default)s)")
+
+
+def _add_record_opts(p: argparse.ArgumentParser, cfg: dict) -> None:
+    p.add_argument("name", nargs="?", help="optional meeting name for the folder")
+    p.add_argument("--mic", default=cfg["mic"], help="mic source name (default: config, else system default)")
+    p.add_argument("--output", default=cfg["output"],
+                   help="output monitor for call audio (default: config, else system default)")
+    p.add_argument("--dir", type=Path, default=Path(cfg["dir"]), help=f"where to save (default {cfg['dir']})")
+    p.add_argument("-d", "--detach", action="store_true",
+                   help="record in the background (then use meet status / meet stop)")
+    p.add_argument("--no-transcribe", action="store_true", help="only record")
+    _add_transcribe_opts(p, cfg)
 
 
 def _spawn_recorder(argv: list[str], root: Path) -> Path | None:
@@ -153,6 +173,23 @@ def _transcribe(out_dir: Path, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tui(args: argparse.Namespace) -> int:
+    running = state.recording()
+    if running:
+        out_dir = Path(running["dir"])
+    else:
+        argv = sys.argv[1:]
+        if argv[:1] == ["tui"]:
+            argv = argv[1:]
+        argv = [a for a in argv if a not in ("-d", "--detach")]
+        out_dir = _spawn_recorder(argv, args.dir)
+        if out_dir is None:
+            return 1
+    from . import tui
+
+    return tui.run("meeting", out_dir, root=args.dir)
+
+
 def cmd_transcribe(args: argparse.Namespace) -> int:
     out_dir = args.folder.expanduser().resolve()
     if not out_dir.is_dir():
@@ -249,16 +286,12 @@ def main() -> None:
     sub = parser.add_subparsers(dest="cmd")
 
     rec = sub.add_parser("record", help="record now (default command)")
-    rec.add_argument("name", nargs="?", help="optional meeting name for the folder")
-    rec.add_argument("--mic", default=cfg["mic"], help="mic source name (default: config, else system default)")
-    rec.add_argument("--output", default=cfg["output"],
-                     help="output monitor for call audio (default: config, else system default)")
-    rec.add_argument("--dir", type=Path, default=Path(cfg["dir"]), help=f"where to save (default {cfg['dir']})")
-    rec.add_argument("-d", "--detach", action="store_true",
-                     help="record in the background (then use meet status / meet stop)")
-    rec.add_argument("--no-transcribe", action="store_true", help="only record")
-    _add_transcribe_opts(rec, cfg)
+    _add_record_opts(rec, cfg)
     rec.set_defaults(func=cmd_record)
+
+    tui = sub.add_parser("tui")  # hidden: what bare `meet` runs on a terminal
+    _add_record_opts(tui, cfg)
+    tui.set_defaults(func=cmd_tui)
 
     tr = sub.add_parser("transcribe", help="(re)transcribe a recorded meeting folder")
     tr.add_argument("folder", type=Path)
@@ -277,8 +310,7 @@ def main() -> None:
     sub.add_parser("use-headset", help="save your headset as default mic + call output").set_defaults(
         func=cmd_use_headset)
 
-    argv = sys.argv[1:]
-    if not argv or argv[0] not in COMMANDS:
-        argv = ["record", *argv]
+    sub.metavar = "{" + ",".join(c for c in sub.choices if c != "tui") + "}"
+    argv = route(sys.argv[1:], sys.stdin.isatty() and sys.stdout.isatty())
     args = parser.parse_args(argv)
     sys.exit(args.func(args))
