@@ -301,7 +301,7 @@ Write meeting notes in English, in Markdown, with these sections:
 
 Rules: only include what was actually said; if unsure, leave it out. End every bullet with the timestamp it comes from, like [00:12:34].
 
-The meeting took place on Thursday 05 November 2026. When people say a weekday or 'next week', convert it with this calendar, and write dates as 'Fri 13 Nov': Thu 05 Nov, Fri 06 Nov, …, Wed 25 Nov.
+The meeting took place on Thursday 05 November 2026. When people say a weekday or 'next week', convert it with this calendar, and write dates as 'Fri 13 Nov': Thu 05 Nov, Fri 06 Nov, …, Thu 26 Nov.
 
 TRANSCRIPT:
 <transcript.md>
