@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -37,7 +38,10 @@ def load(out_dir: Path) -> list[Note]:
             kind = d["kind"]
             if kind not in ("bookmark", "note"):
                 continue
-            notes.append(Note(float(d["t"]), kind, str(d.get("text", ""))))
+            t = float(d["t"])
+            if not math.isfinite(t) or t < 0:
+                continue
+            notes.append(Note(t, kind, str(d.get("text", ""))))
         except (ValueError, KeyError, TypeError):
             continue
     notes.sort(key=lambda n: n.t)
@@ -49,4 +53,5 @@ def markdown_line(note: Note) -> str:
 
     if note.kind == "bookmark":
         return f"**[{_ts(note.t)}] ★ Bookmark**"
-    return f"**[{_ts(note.t)}] ★ Note:** {note.text}"
+    text = " ".join(note.text.split())
+    return f"**[{_ts(note.t)}] ★ Note:** {text}"
