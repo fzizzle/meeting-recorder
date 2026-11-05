@@ -22,6 +22,10 @@ def _add_transcribe_opts(p: argparse.ArgumentParser, cfg: dict) -> None:
     p.add_argument("--langs", default=cfg["langs"], help=f"allowed languages, comma separated (default {cfg['langs']})")
     p.add_argument("--engine", default=cfg["engine"], choices=["auto", "gpu", "cpu"],
                    help=f"transcription engine (default {cfg['engine']}: GPU if available)")
+    p.add_argument("--summary", default=cfg["summary"], choices=["auto", "off"],
+                   help=f"write a local-LLM summary after transcribing (default {cfg['summary']})")
+    p.add_argument("--llm-model", default=cfg["llm_model"], metavar="PATH",
+                   help="GGUF model for the summary (default %(default)s)")
 
 
 def _spawn_recorder(argv: list[str], root: Path) -> Path | None:
@@ -108,16 +112,30 @@ def cmd_record(args: argparse.Namespace) -> int:
 def _transcribe(out_dir: Path, args: argparse.Namespace) -> int:
     from .engines import EngineUnavailable
     from .gpulock import gpu_lock
+    from .llm import LlmUnavailable, summarize_dir
     from .recorder import notify
     from .transcribe import transcribe_dir
 
     langs = [l.strip() for l in args.langs.split(",") if l.strip()]
+    summary_path = None
     try:
         with gpu_lock(out_dir.name, on_wait=lambda h: state.write(
                 out_dir, phase="queued", progress=f"queued (waiting for {h})")):
             state.write(out_dir, phase="transcribing", progress="loading model")
             md = transcribe_dir(out_dir, args.model, langs, args.engine,
                                 on_status=lambda s: state.write(out_dir, phase="transcribing", progress=s))
+            if args.summary != "off":
+                state.write(out_dir, phase="summarizing", progress="writing summary")
+                try:
+                    summary_path = summarize_dir(
+                        out_dir, Path(args.llm_model).expanduser(),
+                        on_status=lambda s: state.write(out_dir, phase="summarizing", progress=s))
+                except KeyboardInterrupt:
+                    print(f"\nSummary cancelled; rerun:  meet transcribe {out_dir}")
+                    return 130
+                except (LlmUnavailable, OSError) as e:
+                    (out_dir / "summary.unavailable").write_text(f"{e}\n", encoding="utf-8")
+                    print(f"summary unavailable: {e}; run scripts/build-llama-vulkan.sh", file=sys.stderr)
     except KeyboardInterrupt:
         print(f"\nTranscription cancelled. Audio is safe; rerun:  meet transcribe {out_dir}")
         return 130
@@ -129,6 +147,9 @@ def _transcribe(out_dir: Path, args: argparse.Namespace) -> int:
         state.clear(out_dir)
     print(f"\n✓ Transcript: {md}")
     notify("✓ Transcript ready", str(md))
+    if summary_path:
+        print(f"✓ Summary: {summary_path}")
+        notify("✓ Summary ready", str(summary_path))
     return 0
 
 
