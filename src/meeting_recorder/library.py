@@ -42,7 +42,7 @@ class Hit:
     line: str
 
 
-def _parse_name(name: str) -> tuple[datetime | None, str]:
+def parse_name(name: str) -> tuple[datetime | None, str]:
     m = _NAME_RE.match(name)
     if not m:
         return None, ""
@@ -53,7 +53,7 @@ def _parse_name(name: str) -> tuple[datetime | None, str]:
     return when, m[3] or ""
 
 
-def _duration(d: Path) -> str:
+def duration_of(d: Path) -> str:
     try:
         m = _DUR_RE.search((d / "transcript.md").read_text(encoding="utf-8", errors="replace"))
     except OSError:
@@ -79,7 +79,7 @@ def scan(root: Path, live: list[dict]) -> list[Meeting]:
         try:
             if not d.is_dir() or not any((d / f).exists() for f in _MARKERS):
                 continue
-            when, name = _parse_name(d.name)
+            when, name = parse_name(d.name)
             sort_when = when or datetime.fromtimestamp(d.stat().st_mtime)
         except OSError:
             continue
@@ -92,7 +92,7 @@ def scan(root: Path, live: list[dict]) -> list[Meeting]:
             status = "transcript only"
         else:
             status = "audio only"
-        found.append((sort_when, Meeting(d, when, name, _duration(d), status)))
+        found.append((sort_when, Meeting(d, when, name, duration_of(d), status)))
     found.sort(key=lambda t: t[0], reverse=True)
     return [m for _, m in found]
 

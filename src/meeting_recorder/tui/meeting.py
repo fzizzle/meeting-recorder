@@ -83,6 +83,10 @@ def audio_lines(out_dir: Path, transcript: list[str]) -> list[str]:
 
 
 class ConfirmQuit(ModalScreen[bool]):
+    DEFAULT_CSS = """
+    ConfirmQuit { align: center middle; }
+    ConfirmQuit #confirm { width: auto; border: round #e5484d; padding: 1 2; }
+    """
     BINDINGS = [Binding("y", "answer(True)", "yes"), Binding("n", "answer(False)", "no"),
                 Binding("escape", "answer(False)", "no", show=False)]
 
@@ -102,8 +106,6 @@ class MeetingScreen(Screen):
     MeetingScreen #note-input { display: none; }
     MeetingScreen #tabs { display: none; height: 1fr; }
     MeetingScreen OptionList { height: 1fr; }
-    ConfirmQuit { align: center middle; }
-    ConfirmQuit #confirm { width: auto; border: round #e5484d; padding: 1 2; }
     """
     BINDINGS = [
         Binding("b", "bookmark", "bookmark"),
@@ -173,14 +175,14 @@ class MeetingScreen(Screen):
             progress = self.st.get("progress") or self.st.get("phase", "")
             self._set_live(False)
             self.query_one("#banner", Static).update(banner(False, name, progress))
-            self.query_one("#header", Static).update(f"{name}  {progress}")
+            self.query_one("#header", Static).update(Text(f"{name}  {progress}"))
         elif (self.out_dir / "transcript.md").exists():
             self._show_done()
         else:
             self._set_live(False)
             self.query_one("#banner", Static).update(banner(False, name, "no transcript"))
             self.query_one("#header", Static).update(
-                f"{name}  not recording, no transcript (meet transcribe {self.out_dir})")
+                Text(f"{name}  not recording, no transcript (meet transcribe {self.out_dir})"))
 
     def _set_live(self, live: bool) -> None:
         for wid in ("#levels", "#warning", "#notes"):
@@ -198,10 +200,10 @@ class MeetingScreen(Screen):
         levels = level_bar("You", float(st.get("you_db", -90)), YOU)
         levels.append("\n").append_text(level_bar("Them", float(st.get("them_db", -90)), THEM))
         self.query_one("#levels", Static).update(levels)
-        self.query_one("#warning", Static).update(st.get("warning") or "")
+        self.query_one("#warning", Static).update(Text(str(st.get("warning") or "")))
         rows = [f"  ★ {_hms(n.t)}  {n.text}" if n.kind == "note" else f"  ★ {_hms(n.t)}  bookmark"
                 for n in notes.load(self.out_dir)]
-        self.query_one("#notes", Static).update("\n".join(["  Bookmarks", *rows]) if rows else "")
+        self.query_one("#notes", Static).update(Text("\n".join(["  Bookmarks", *rows]) if rows else ""))
         if self._stop_armed and time.monotonic() - self._stop_armed > STOP_WINDOW:
             self._stop_armed = 0.0
             self.query_one("#hint", Static).update("")
@@ -212,22 +214,22 @@ class MeetingScreen(Screen):
         self._set_live(False)
         self.query_one("#note-input").display = False
         self.query_one("#hint", Static).update("")
-        when, title = library._parse_name(self.out_dir.name)
+        when, title = library.parse_name(self.out_dir.name)
         parts = [title or self.out_dir.name]
         if when:
             parts.append(f"{when.day} {when:%b %H:%M}")
-        dur = library._duration(self.out_dir)
+        dur = library.duration_of(self.out_dir)
         if dur != "?":
             parts.append(dur)
         self.query_one("#banner", Static).update(banner(False, parts[0], "done"))
-        self.query_one("#header", Static).update(" · ".join(parts))
+        self.query_one("#header", Static).update(Text(" · ".join(parts)))
         transcript = transcript_lines(self.out_dir)
         self._lines = {"summary": summary_lines(self.out_dir), "transcript": transcript,
                        "audio": audio_lines(self.out_dir, transcript)}
         for name, lines in self._lines.items():
             ol = self.query_one(f"#{name}", OptionList)
             ol.clear_options()
-            ol.add_options([ln or " " for ln in lines])
+            ol.add_options([Text(ln or " ") for ln in lines])  # plain text, never markup
         tabs = self.query_one("#tabs", TabbedContent)
         tabs.display = True
         self._switch("summary")
@@ -267,7 +269,12 @@ class MeetingScreen(Screen):
         now = time.monotonic()
         if self._stop_armed and now - self._stop_armed <= STOP_WINDOW and self.st:
             self._stop_armed = 0.0
-            self.kill(int(self.st["pid"]), signal.SIGINT)
+            try:
+                self.kill(int(self.st["pid"]), signal.SIGINT)
+            except OSError:
+                hint.update("recording already ended")
+                self.notify("recording already ended", severity="warning")
+                return
             hint.update("stopping… transcription starts automatically")
         else:
             self._stop_armed = now

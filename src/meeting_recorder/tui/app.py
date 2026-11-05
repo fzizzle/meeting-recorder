@@ -11,13 +11,14 @@ from textual.screen import Screen
 from textual.widgets import Footer, Static
 
 from ..playback import Player
-from .meeting import MeetingScreen
+from .. import state
+from .meeting import ConfirmQuit, MeetingScreen
 
 
 class LibraryScreen(Screen):
     """Placeholder until the library screen lands."""
 
-    BINDINGS = [Binding("escape", "back", "back to meeting")]
+    BINDINGS = [Binding("escape", "back", "back to meeting"), Binding("q", "request_quit", "quit")]
 
     def __init__(self, root: Path) -> None:
         super().__init__()
@@ -26,6 +27,12 @@ class LibraryScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Static(f"Library: {self.root}")
         yield Footer()
+
+    def action_request_quit(self) -> None:
+        if state.recording() is None:
+            self.app.exit()
+            return
+        self.app.push_screen(ConfirmQuit(), lambda yes: self.app.exit() if yes else None)
 
     def action_back(self) -> None:
         if len(self.app.screen_stack) > 2:
