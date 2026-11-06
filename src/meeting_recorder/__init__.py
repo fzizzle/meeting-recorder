@@ -188,6 +188,13 @@ def _transcribe(out_dir: Path, args: argparse.Namespace) -> int:
 def cmd_tui(args: argparse.Namespace) -> int:
     if args.detach:  # `meet tui -d`: same as `meet -d`
         return cmd_record(args)
+    # Check the UI can load before starting a recording it would then abandon.
+    import importlib.util
+    if importlib.util.find_spec("textual") is None:
+        print("The terminal UI needs Textual, which isn't installed in this environment.\n"
+              "Reinstall with:  uv tool install -e . --reinstall\n"
+              "Recording without the UI instead (Ctrl+C to stop).", file=sys.stderr)
+        return cmd_record(args)
     running = state.recording()
     if running:
         out_dir = Path(running["dir"])
