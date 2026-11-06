@@ -1,5 +1,5 @@
-"""Shared state of the running `meet` process, so `meet status` / `meet stop`
-work from any terminal. One JSON file in $XDG_RUNTIME_DIR."""
+"""Per-meeting state of running `meet` processes, so `meet status` / `meet stop`
+and the TUI work from any terminal. One JSON file per meeting folder."""
 
 from __future__ import annotations
 
@@ -7,36 +7,69 @@ import json
 import os
 from pathlib import Path
 
-STATE_FILE = Path(os.environ.get("XDG_RUNTIME_DIR", Path.home() / ".cache")) / "meet-recorder.json"
+STATE_DIR = Path(os.environ.get("XDG_RUNTIME_DIR", Path.home() / ".cache")) / "meet"
 
 
-def write(**fields) -> None:
-    data = read() or {}
-    data.update(fields, pid=os.getpid())
-    tmp = STATE_FILE.with_suffix(".tmp")
+def _file(out_dir: Path) -> Path:
+    return STATE_DIR / f"{out_dir.name}.json"
+
+
+def _load(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def dir_key(p: Path | str) -> str:
+    """A folder as one comparable string: resolved, so symlinks and relative paths match."""
+    try:
+        return str(Path(p).resolve())
+    except OSError:
+        return str(p)
+
+
+def write(out_dir: Path, **fields) -> None:
+    path = _file(out_dir)
+    data = _load(path) or {}
+    data.update(fields, pid=os.getpid(), dir=dir_key(out_dir))
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data))
-    tmp.replace(STATE_FILE)
+    tmp.replace(path)
 
 
-def read() -> dict | None:
+def read_all() -> list[dict]:
+    """Every state whose process is alive, sorted by dir. Stale files are removed."""
+    states = []
     try:
-        data = json.loads(STATE_FILE.read_text())
-    except (OSError, ValueError):
-        return None
-    pid = data.get("pid")
-    if not pid or not _alive(pid):
-        return None
-    return data
+        paths = sorted(STATE_DIR.glob("*.json"))
+    except OSError:
+        return []
+    for path in paths:
+        data = _load(path)
+        pid = data.get("pid") if data else None
+        if not isinstance(pid, int) or not pid or not _alive(pid):
+            path.unlink(missing_ok=True)
+            continue
+        states.append(data)
+    return sorted(states, key=lambda d: d.get("dir", ""))
 
 
-def clear() -> None:
-    data = None
-    try:
-        data = json.loads(STATE_FILE.read_text())
-    except (OSError, ValueError):
-        pass
+def recording() -> dict | None:
+    return next((s for s in read_all() if s.get("phase") == "recording"), None)
+
+
+def for_dir(out_dir: Path) -> dict | None:
+    key = dir_key(out_dir)
+    return next((s for s in read_all() if s.get("dir") and dir_key(s["dir"]) == key), None)
+
+
+def clear(out_dir: Path) -> None:
+    data = _load(_file(out_dir))
     if data and data.get("pid") == os.getpid():
-        STATE_FILE.unlink(missing_ok=True)
+        _file(out_dir).unlink(missing_ok=True)
 
 
 def _alive(pid: int) -> bool:

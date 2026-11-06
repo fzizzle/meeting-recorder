@@ -8,6 +8,8 @@ Config file: ~/.config/meet/config.toml, e.g.
     model = "large-v3-turbo"
     engine = "auto"   # auto | gpu | cpu
     dir = "~/Meetings"
+    summary = "auto"  # auto | off: write summary.md with a local LLM after transcribing
+    llm_model = "~/.local/share/meet/models/Qwen3.8-27B-GSQ-RCO-IQ2_S-mtp.gguf"
 """
 
 from __future__ import annotations
@@ -25,6 +27,8 @@ DEFAULTS = {
     "model": "large-v3-turbo",
     "engine": "auto",
     "dir": str(Path.home() / "Meetings"),
+    "summary": "auto",
+    "llm_model": str(Path.home() / ".local/share/meet/models/Qwen3.8-27B-GSQ-RCO-IQ2_S-mtp.gguf"),
 }
 
 
@@ -39,6 +43,7 @@ def load() -> dict:
         if env:
             cfg[key] = env
     cfg["dir"] = str(Path(cfg["dir"]).expanduser())
+    cfg["llm_model"] = str(Path(cfg["llm_model"]).expanduser())
     return cfg
 
 
