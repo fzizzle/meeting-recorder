@@ -9,6 +9,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -19,10 +20,13 @@ COMMANDS = {"record", "transcribe", "devices", "stop", "status", "use-headset", 
 
 
 def route(argv: list[str], tty: bool) -> list[str]:
-    """Pick the subcommand: an explicit one, else the TUI on a terminal, else `record`."""
+    """Pick the subcommand: an explicit one, else the TUI on a terminal, else `record`.
+    `-d`/`--detach` always records in the background, as before the TUI."""
     if argv and argv[0] in COMMANDS:
         return argv
-    return ["tui", *argv] if tty else ["record", *argv]
+    if not tty or "-d" in argv or "--detach" in argv:
+        return ["record", *argv]
+    return ["tui", *argv]
 
 
 def _add_transcribe_opts(p: argparse.ArgumentParser, cfg: dict) -> None:
@@ -52,9 +56,12 @@ def _spawn_recorder(argv: list[str], root: Path) -> Path | None:
     """Re-run `meet record` in its own session, logging to a file. Returns the
     meeting folder once it is recording, or None (log printed to stderr)."""
     root.mkdir(parents=True, exist_ok=True)
-    log = root / ".meet-live.log"
+    # One log per spawn: back-to-back meetings must not truncate each other's log.
+    fd, name = tempfile.mkstemp(prefix=f".meet-live-{dt.datetime.now():%Y-%m-%d_%H%M%S}-", suffix=".log",
+                                dir=root)
+    log = Path(name)
     env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
-    with open(log, "w") as f:
+    with os.fdopen(fd, "w") as f:
         proc = subprocess.Popen(
             [sys.executable, "-m", "meeting_recorder", "record", *argv],
             stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -96,8 +103,10 @@ def cmd_record(args: argparse.Namespace) -> int:
               "Use `meet status` or `meet stop`.", file=sys.stderr)
         return 1
     if args.detach:
-        argv = [a for a in sys.argv[1:] if a not in ("-d", "--detach", "record")]
-        return _detach(argv, args.dir)
+        argv = sys.argv[1:]
+        if argv[:1] in (["record"], ["tui"]):
+            argv = argv[1:]
+        return _detach([a for a in argv if a not in ("-d", "--detach")], args.dir)
 
     mic = args.mic or devices.default_mic()
     monitor = args.output or devices.default_output_monitor()
@@ -139,8 +148,11 @@ def _transcribe(out_dir: Path, args: argparse.Namespace) -> int:
     langs = [l.strip() for l in args.langs.split(",") if l.strip()]
     summary_path = None
     try:
-        with gpu_lock(out_dir.name, on_wait=lambda h: state.write(
-                out_dir, phase="queued", progress=f"queued (waiting for {h})")):
+        def on_wait(holder: str) -> None:
+            print(f"queued (waiting for {holder})", flush=True)
+            state.write(out_dir, phase="queued", progress=f"queued (waiting for {holder})")
+
+        with gpu_lock(out_dir.name, on_wait=on_wait):
             state.write(out_dir, phase="transcribing", progress="loading model")
             md = transcribe_dir(out_dir, args.model, langs, args.engine,
                                 on_status=lambda s: state.write(out_dir, phase="transcribing", progress=s))
@@ -174,6 +186,8 @@ def _transcribe(out_dir: Path, args: argparse.Namespace) -> int:
 
 
 def cmd_tui(args: argparse.Namespace) -> int:
+    if args.detach:  # `meet tui -d`: same as `meet -d`
+        return cmd_record(args)
     running = state.recording()
     if running:
         out_dir = Path(running["dir"])
@@ -181,7 +195,6 @@ def cmd_tui(args: argparse.Namespace) -> int:
         argv = sys.argv[1:]
         if argv[:1] == ["tui"]:
             argv = argv[1:]
-        argv = [a for a in argv if a not in ("-d", "--detach")]
         out_dir = _spawn_recorder(argv, args.dir)
         if out_dir is None:
             return 1

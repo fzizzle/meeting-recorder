@@ -23,3 +23,18 @@ def test_explicit_record_is_kept():
 
 def test_library_is_a_command():
     assert route(["library"], True) == ["library"]
+
+
+def test_detach_on_a_terminal_records_in_the_background():
+    assert route(["-d", "client sync"], True) == ["record", "-d", "client sync"]
+    assert route(["client sync", "--detach"], True) == ["record", "client sync", "--detach"]
+
+
+def test_detach_without_a_name_records_in_the_background():
+    assert route(["-d"], True) == ["record", "-d"]
+    assert route(["--detach"], True) == ["record", "--detach"]
+    assert route(["-d"], False) == ["record", "-d"]
+
+
+def test_detach_after_an_explicit_command_is_kept():
+    assert route(["tui", "-d"], True) == ["tui", "-d"]

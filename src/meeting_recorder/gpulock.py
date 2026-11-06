@@ -18,7 +18,7 @@ def gpu_lock(holder: str, on_wait: Callable[[str], None] | None = None) -> Itera
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            current = os.pread(fd, 4096, 0).decode(errors="replace").strip()
+            current = os.pread(fd, 4096, 0).decode(errors="replace").strip() or "another job"
             if on_wait:
                 on_wait(current)
             fcntl.flock(fd, fcntl.LOCK_EX)

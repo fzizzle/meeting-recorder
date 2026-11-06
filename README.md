@@ -8,8 +8,9 @@ timestamped transcript. Everything runs locally: no cloud, no accounts.
 ## Use
 
 ```sh
-meet                     # start recording (Ctrl+C to stop, then it transcribes)
+meet                     # start recording in the terminal UI (s s stops, then it transcribes)
 meet "client sync"       # same, with a name in the folder
+meet record              # record with plain terminal output (Ctrl+C to stop)
 meet -d "client sync"    # record in the background ...
 meet status -f           # ... watch live levels from any terminal
 meet stop                # ... stop it (transcription starts automatically)
