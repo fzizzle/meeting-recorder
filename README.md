@@ -40,6 +40,49 @@ Each meeting gets a folder in `~/Meetings/`:
   `meet --mic <source> --output <sink>.monitor` (names from `meet devices`).
 * Check that the **You** bar moves when you speak and **Them** moves when others speak.
 
+## Terminal UI
+
+In a terminal, bare `meet` opens the meeting screen (when piped or scripted it behaves
+like `meet record`). Two more commands open it directly:
+
+```sh
+meet library                                  # browse every meeting, search transcripts
+meet open ~/Meetings/2026-11-05_1430_client   # open one meeting folder
+```
+
+Closing the UI never stops a recording: it carries on in the background (`meet stop`).
+
+**Meeting screen, while recording**
+
+| key | does |
+| --- | --- |
+| `b` | bookmark this moment |
+| `n` | type a note (Enter saves, Escape cancels) |
+| `s` `s` | stop and transcribe (press twice within 3 s) |
+| `L` | go to the library |
+| `q` | quit (asks first; the recording continues) |
+
+**Meeting screen, when done** (tabs Summary, Transcript, Audio)
+
+| key | does |
+| --- | --- |
+| `tab` | next tab |
+| `Enter` | jump to that time in the Transcript |
+| `p` / `space` | play the audio from that line / stop it |
+| `y` / `Y` | copy the line / the whole tab |
+| `L` | go to the library |
+| `q` | quit |
+
+**Library**
+
+| key | does |
+| --- | --- |
+| `Enter` | open the meeting (or the search result, at that line) |
+| `t` | transcribe an `audio only` meeting in the background (log: `<folder>/.transcribe.log`) |
+| `/` | search transcripts; Enter shows the results |
+| `Escape` | back to the list, or to the last meeting |
+| `q` | quit (asks first while recording) |
+
 ## How it works
 
 * **Recording:** one `ffmpeg` process reads the default mic and the default

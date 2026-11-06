@@ -5,38 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
-from textual.app import App, ComposeResult
+from textual.app import App
 from textual.binding import Binding
-from textual.screen import Screen
-from textual.widgets import Footer, Static
 
 from ..playback import Player
-from .. import state
-from .meeting import ConfirmQuit, MeetingScreen
+from .library import LibraryScreen
+from .meeting import MeetingScreen
 
-
-class LibraryScreen(Screen):
-    """Placeholder until the library screen lands."""
-
-    BINDINGS = [Binding("escape", "back", "back to meeting"), Binding("q", "request_quit", "quit")]
-
-    def __init__(self, root: Path) -> None:
-        super().__init__()
-        self.root = root
-
-    def compose(self) -> ComposeResult:
-        yield Static(f"Library: {self.root}")
-        yield Footer()
-
-    def action_request_quit(self) -> None:
-        if state.recording() is None:
-            self.app.exit()
-            return
-        self.app.push_screen(ConfirmQuit(), lambda yes: self.app.exit() if yes else None)
-
-    def action_back(self) -> None:
-        if len(self.app.screen_stack) > 2:
-            self.app.pop_screen()
+__all__ = ["LibraryScreen", "MeetApp"]
 
 
 class MeetApp(App):
@@ -56,5 +32,11 @@ class MeetApp(App):
             self.push_screen(LibraryScreen(self.root))
 
     def action_library(self) -> None:
-        if not isinstance(self.screen, LibraryScreen):
+        """Go back to the library below this screen, or open one."""
+        stack = self.screen_stack
+        idx = next((i for i in range(len(stack) - 1, -1, -1) if isinstance(stack[i], LibraryScreen)), None)
+        if idx is None:
             self.push_screen(LibraryScreen(self.root))
+            return
+        for _ in range(len(stack) - 1 - idx):
+            self.pop_screen()

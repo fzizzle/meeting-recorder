@@ -190,6 +190,22 @@ def cmd_tui(args: argparse.Namespace) -> int:
     return tui.run("meeting", out_dir, root=args.dir)
 
 
+def cmd_library(args: argparse.Namespace) -> int:
+    from . import tui
+
+    return tui.run("library", root=args.dir)
+
+
+def cmd_open(args: argparse.Namespace) -> int:
+    folder = args.folder.expanduser().resolve()
+    if not folder.is_dir():
+        print(f"Not a folder: {folder}", file=sys.stderr)
+        return 1
+    from . import tui
+
+    return tui.run("meeting", folder, root=folder.parent)
+
+
 def cmd_transcribe(args: argparse.Namespace) -> int:
     out_dir = args.folder.expanduser().resolve()
     if not out_dir.is_dir():
@@ -297,6 +313,13 @@ def main() -> None:
     tr.add_argument("folder", type=Path)
     _add_transcribe_opts(tr, cfg)
     tr.set_defaults(func=cmd_transcribe)
+
+    lib = sub.add_parser("library", help="browse past meetings and search their transcripts")
+    lib.set_defaults(func=cmd_library, dir=Path(cfg["dir"]))
+
+    op = sub.add_parser("open", help="open a meeting folder in the terminal UI")
+    op.add_argument("folder", type=Path)
+    op.set_defaults(func=cmd_open)
 
     sp = sub.add_parser("stop", help="stop the running recording (then it transcribes)")
     sp.add_argument("--force", action="store_true", help="also cancel a running transcription")

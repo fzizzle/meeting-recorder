@@ -120,9 +120,10 @@ class MeetingScreen(Screen):
         Binding("q", "request_quit", "quit"),
     ]
 
-    def __init__(self, out_dir: Path, kill: Callable[[int, int], None]) -> None:
+    def __init__(self, out_dir: Path, kill: Callable[[int, int], None], *,
+                 focus_ts: float | None = None) -> None:
         super().__init__()
-        self.out_dir, self.kill = out_dir, kill
+        self.out_dir, self.kill, self.focus_ts = out_dir, kill, focus_ts
         self.st: dict | None = None
         self.done = False
         self._stop_armed = 0.0
@@ -232,7 +233,10 @@ class MeetingScreen(Screen):
             ol.add_options([Text(ln or " ") for ln in lines])  # plain text, never markup
         tabs = self.query_one("#tabs", TabbedContent)
         tabs.display = True
-        self._switch("summary")
+        if self.focus_ts is None:
+            self._switch("summary")
+        else:
+            self._jump(self.focus_ts)
         self.refresh_bindings()
 
     # recording keys
@@ -312,8 +316,11 @@ class MeetingScreen(Screen):
         lines = self._lines.get(event.option_list.id or "", [])
         line = lines[event.option_index] if event.option_index < len(lines) else ""
         t = library.parse_ts(line)
-        if t is None:
-            return
+        if t is not None:
+            self._jump(t)
+
+    def _jump(self, t: float) -> None:
+        """Show Transcript with the last paragraph starting at or before `t` highlighted."""
         best = 0
         for i, ln in enumerate(self._lines["transcript"]):
             lt = library.parse_ts(ln)
