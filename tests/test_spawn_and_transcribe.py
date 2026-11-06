@@ -173,3 +173,22 @@ def test_tui_with_detach_records_in_the_background(tmp_path, monkeypatch):
     args = argparse.Namespace(detach=True, dir=tmp_path)
     assert meeting_recorder.cmd_tui(args) == 0
     assert calls == [["client sync"]]
+
+
+def test_tui_without_textual_never_spawns_a_background_recording(tmp_path, monkeypatch, capsys):
+    import importlib.util
+
+    def never(*a, **k):
+        raise AssertionError("would start a real recording")
+
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec",
+                        lambda name, *a: None if name == "textual" else real_find_spec(name, *a))
+    monkeypatch.setattr(meeting_recorder, "_spawn_recorder", never)
+    monkeypatch.setattr(meeting_recorder.subprocess, "Popen", never)
+    fallback = []
+    monkeypatch.setattr(meeting_recorder, "cmd_record", lambda args: fallback.append(args) or 0)
+    args = argparse.Namespace(detach=False, dir=tmp_path)
+    assert meeting_recorder.cmd_tui(args) == 0
+    assert fallback == [args]
+    assert "uv tool install -e . --reinstall" in capsys.readouterr().err
