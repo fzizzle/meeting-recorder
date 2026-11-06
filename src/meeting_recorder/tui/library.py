@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -15,27 +12,17 @@ from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Input, Static
 
 from .. import engines, library, state
+from . import spawn
 from .logo import RED, banner
 from .meeting import ConfirmQuit, MeetingScreen
+from .spawn import PENDING
 
 COLUMNS = ("Date", "Name", "Length", "Status")
 REFRESH = 2.0
-PENDING = 30.0  # show "starting…" this long after `t`, until the state file appears
 
 
 def gpu_ready() -> bool:
     return (engines.WHISPER_CPP_DIR / "build/bin/whisper-server").exists()
-
-
-def spawn_transcribe(out_dir: Path) -> None:
-    """Run `meet transcribe <out_dir>` in its own session, logging to the folder."""
-    env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
-    with open(out_dir / ".transcribe.log", "w") as log:
-        subprocess.Popen(
-            [sys.executable, "-m", "meeting_recorder", "transcribe", str(out_dir)],
-            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            start_new_session=True, env=env,
-        )
 
 
 class LibraryScreen(Screen):
@@ -71,7 +58,7 @@ class LibraryScreen(Screen):
         self.set_interval(REFRESH, self.refresh_rows)
         self.refresh_rows()
 
-    def _columns(self, labels: tuple[str, ...]) -> DataTable:
+    def _columns(self, labels: tuple[str | Text, ...]) -> DataTable:
         table = self.query_one(DataTable)
         table.clear(columns=True)
         for label in labels:
@@ -141,7 +128,7 @@ class LibraryScreen(Screen):
             self.notify(f"{path.name}: {status}", markup=False)
             return
         try:
-            spawn_transcribe(path)
+            spawn.spawn_transcribe(path)
         except OSError as e:
             self.notify(f"could not start transcription: {e}", severity="error", markup=False)
             return
@@ -162,7 +149,7 @@ class LibraryScreen(Screen):
             self._show_list()
             return
         self.hits = library.search(self.root, query)
-        self._columns((f"Results for “{query}”",))
+        self._columns((Text(f"Results for “{query}”"),))
         for hit in self.hits:
             line = hit.line.replace("**", "")
             table.add_row(Text(f"{hit.path.name} · {line}"))

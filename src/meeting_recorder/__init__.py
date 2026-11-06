@@ -203,7 +203,7 @@ def cmd_open(args: argparse.Namespace) -> int:
         return 1
     from . import tui
 
-    return tui.run("meeting", folder, root=folder.parent)
+    return tui.run("meeting", folder, root=args.dir)
 
 
 def cmd_transcribe(args: argparse.Namespace) -> int:
@@ -319,7 +319,7 @@ def main() -> None:
 
     op = sub.add_parser("open", help="open a meeting folder in the terminal UI")
     op.add_argument("folder", type=Path)
-    op.set_defaults(func=cmd_open)
+    op.set_defaults(func=cmd_open, dir=Path(cfg["dir"]))
 
     sp = sub.add_parser("stop", help="stop the running recording (then it transcribes)")
     sp.add_argument("--force", action="store_true", help="also cancel a running transcription")

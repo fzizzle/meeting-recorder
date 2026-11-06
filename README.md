@@ -73,6 +73,9 @@ Closing the UI never stops a recording: it carries on in the background (`meet s
 | `L` | go to the library |
 | `q` | quit |
 
+On a meeting with audio but no transcript yet, `t` transcribes it in the background and
+the screen follows its progress.
+
 **Library**
 
 | key | does |

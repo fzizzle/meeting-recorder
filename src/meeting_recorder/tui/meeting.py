@@ -16,6 +16,7 @@ from textual.widgets import Footer, Input, OptionList, Static, TabbedContent, Ta
 
 from .. import library, notes, state, summary
 from ..recorder import SILENCE_DB
+from . import spawn
 from .logo import RED, banner
 
 YOU, THEM = "#3dd68c", "#5eb1ef"
@@ -111,6 +112,7 @@ class MeetingScreen(Screen):
         Binding("b", "bookmark", "bookmark"),
         Binding("n", "note", "note"),
         Binding("s", "stop", "stop & transcribe"),
+        Binding("t", "transcribe", "transcribe"),
         Binding("escape", "cancel_note", "cancel", show=False),
         Binding("tab", "next_tab", "switch view", priority=True),
         Binding("p", "play", "play audio"),
@@ -128,6 +130,7 @@ class MeetingScreen(Screen):
         self.done = False
         self._stop_armed = 0.0
         self._note_t = 0.0
+        self._spawned = -spawn.PENDING  # monotonic time of the last `t`
         self._lines: dict[str, list[str]] = {}
 
     def compose(self) -> ComposeResult:
@@ -156,6 +159,8 @@ class MeetingScreen(Screen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if action in ("bookmark", "note", "stop"):
             return self.recording
+        if action == "transcribe":
+            return self._can_transcribe()
         if action in ("next_tab", "play", "stop_audio", "copy_line", "copy_tab"):
             return self.done
         return True
@@ -165,7 +170,7 @@ class MeetingScreen(Screen):
     def poll(self) -> None:
         if self.done:
             return
-        was = self.st
+        was, was_can = self.st, self._can_transcribe()
         self.st = state.for_dir(self.out_dir)
         if (was or {}).get("phase") != (self.st or {}).get("phase"):
             self.refresh_bindings()
@@ -179,11 +184,21 @@ class MeetingScreen(Screen):
             self.query_one("#header", Static).update(Text(f"{name}  {progress}"))
         elif (self.out_dir / "transcript.md").exists():
             self._show_done()
-        else:
+        elif self._pending():
+            self._set_live(False)
+            self.query_one("#banner", Static).update(banner(False, name, "starting…"))
+            self.query_one("#header", Static).update(Text(f"{name}  starting transcription…"))
+        elif spawn.has_audio(self.out_dir):
             self._set_live(False)
             self.query_one("#banner", Static).update(banner(False, name, "no transcript"))
             self.query_one("#header", Static).update(
-                Text(f"{name}  not recording, no transcript (meet transcribe {self.out_dir})"))
+                Text(f"{name}  no transcript yet — press t to transcribe"))
+        else:
+            self._set_live(False)
+            self.query_one("#banner", Static).update(banner(False, name, "no transcript"))
+            self.query_one("#header", Static).update(Text(f"{name}  no audio, no transcript"))
+        if self._can_transcribe() != was_can:
+            self.refresh_bindings()
 
     def _set_live(self, live: bool) -> None:
         for wid in ("#levels", "#warning", "#notes"):
@@ -283,6 +298,25 @@ class MeetingScreen(Screen):
         else:
             self._stop_armed = now
             hint.update(Text("press s again to stop", style="bold #f5d90a"))
+
+    def _pending(self) -> bool:
+        return time.monotonic() - self._spawned < spawn.PENDING
+
+    def _can_transcribe(self) -> bool:
+        return (not self.done and not self.st and not self._pending()
+                and not (self.out_dir / "transcript.md").exists() and spawn.has_audio(self.out_dir))
+
+    def action_transcribe(self) -> None:
+        if not self._can_transcribe():
+            return
+        try:
+            spawn.spawn_transcribe(self.out_dir)
+        except OSError as e:
+            self.notify(f"could not start transcription: {e}", severity="error", markup=False)
+            return
+        self._spawned = time.monotonic()
+        self.notify("transcribing (log: .transcribe.log)", markup=False)
+        self.poll()
 
     def action_request_quit(self) -> None:
         if not self.recording:

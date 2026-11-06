@@ -142,6 +142,86 @@ def test_search_and_open_at_line(meetings_root):
     _run(app, body)
 
 
+def test_search_query_is_not_markup(meetings_root):
+    app = _app(meetings_root)
+
+    async def body(pilot):
+        await pilot.press("slash")
+        for ch in "[/x]":
+            await pilot.press(ch)
+        await pilot.press("enter")
+        await pilot.pause()
+        labels = [str(c.label) for c in _table(app).columns.values()]
+        assert labels == ["Results for “[/x]”"]
+        assert app.screen.hits == []
+
+    _run(app, body)
+
+
+def test_meeting_t_transcribes_audio_only(meetings_root, monkeypatch):
+    from meeting_recorder.tui import spawn
+
+    calls = []
+    monkeypatch.setattr(spawn, "spawn_transcribe", calls.append)
+    folder = meetings_root / "2026-11-03_1000"
+    app = _app(meetings_root)
+
+    async def body(pilot):
+        from textual.widgets import Static
+        from meeting_recorder.tui.meeting import MeetingScreen
+
+        rows = _rows(app)
+        _table(app).move_cursor(row=next(i for i, r in enumerate(rows) if r[0] == "03 Nov 10:00"))
+        await pilot.press("enter")
+        await pilot.pause()
+        screen = app.screen
+        assert isinstance(screen, MeetingScreen) and screen.out_dir == folder
+        assert "press t to transcribe" in str(screen.query_one("#header", Static).render())
+        await pilot.press("t")
+        await pilot.pause()
+        await pilot.press("t")  # a second press does not spawn twice
+        await pilot.pause()
+        assert calls == [folder]
+        state.write(folder, phase="transcribing", progress="transcribing 40%")
+        screen.poll()
+        await pilot.pause()
+        assert "transcribing 40%" in str(screen.query_one("#header", Static).render())
+        state.clear(folder)
+        (folder / "transcript.md").write_text("**[00:00:01] You:** hi\n", encoding="utf-8")
+        screen.poll()
+        await pilot.pause()
+        assert screen.done
+        assert screen.query_one("#tabs").active == "tab-summary"
+
+    _run(app, body)
+
+
+def test_meeting_t_spawn_argv(meetings_root, monkeypatch):
+    from meeting_recorder.tui.meeting import MeetingScreen
+
+    calls = []
+
+    class FakePopen:
+        def __init__(self, argv, **kw):
+            calls.append((argv, kw))
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    folder = meetings_root / "2026-11-03_1000"
+    from meeting_recorder.tui.app import MeetApp
+
+    app = MeetApp("meeting", folder, meetings_root, lambda pid, sig: None)
+
+    async def body(pilot):
+        assert isinstance(app.screen, MeetingScreen)
+        await pilot.press("t")
+        await pilot.pause()
+
+    _run(app, body)
+    assert [c[0] for c in calls] == [[sys.executable, "-m", "meeting_recorder", "transcribe",
+                                      str(folder)]]
+    assert calls[0][1]["start_new_session"] is True
+
+
 def test_search_escape_returns_to_list(meetings_root):
     app = _app(meetings_root)
 
@@ -169,7 +249,7 @@ def test_t_transcribes_audio_only_detached(meetings_root, monkeypatch):
         def __init__(self, argv, **kw):
             calls.append((argv, kw))
 
-    monkeypatch.setattr(tl.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
     app = _app(meetings_root)
     folder = meetings_root / "2026-11-03_1000"
 
@@ -228,7 +308,7 @@ def test_open_command_missing_folder(monkeypatch, capsys):
     assert "Not a folder: /nonexistent" in capsys.readouterr().err
 
 
-def test_library_and_open_commands_call_tui(meetings_root, monkeypatch):
+def test_library_and_open_commands_call_tui(meetings_root, tmp_path, monkeypatch):
     from meeting_recorder import config, main, tui
 
     calls = []
@@ -236,13 +316,15 @@ def test_library_and_open_commands_call_tui(meetings_root, monkeypatch):
         (screen, out_dir, root)) or 0)
     cfg = {**config.load(), "dir": str(meetings_root)}
     monkeypatch.setattr(config, "load", lambda: cfg)
-    for argv in (["meet", "library"], ["meet", "open", str(meetings_root / TEAMS)]):
+    elsewhere = tmp_path / "elsewhere" / "call"  # `L` from here still lists the configured dir
+    elsewhere.mkdir(parents=True)
+    for argv in (["meet", "library"], ["meet", "open", str(elsewhere)]):
         monkeypatch.setattr(sys, "argv", argv)
         with pytest.raises(SystemExit) as e:
             main()
         assert e.value.code == 0
     assert calls == [("library", None, meetings_root),
-                     ("meeting", (meetings_root / TEAMS).resolve(), meetings_root.resolve())]
+                     ("meeting", elsewhere.resolve(), meetings_root)]
 
 
 def test_run_library_headless(meetings_root, monkeypatch):
