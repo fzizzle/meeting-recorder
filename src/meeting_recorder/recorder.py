@@ -108,6 +108,23 @@ class Recorder:
                 if db > SILENCE_DB:
                     self.last_heard[ch] = now
 
+    def _finalise(self, prev) -> None:
+        """Stop ffmpeg and wait while it finalises the files. The state says
+        `stopping` meanwhile (so nothing attaches to this meeting or offers `s`),
+        and SIGINT stays set-only until ffmpeg is done; then `prev` is restored."""
+        assert self.proc
+        state.write(self.out_dir, phase="stopping", progress="stopping…")
+        try:
+            if self.proc.poll() is None:
+                self.proc.send_signal(signal.SIGINT)  # ffmpeg finalises files on SIGINT
+                try:
+                    self.proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait()
+        finally:
+            signal.signal(signal.SIGINT, prev)
+
     def run(self) -> bool:
         """Record until Ctrl+C. Returns True if the recording ended cleanly."""
         self.out_dir.mkdir(parents=True, exist_ok=True)
@@ -164,16 +181,11 @@ class Recorder:
         finally:
             sys.stdout.write("\033[?25h\n")
             sys.stdout.flush()
-            signal.signal(signal.SIGINT, prev)
             self._stop.set()
-            if self.proc.poll() is None:
-                self.proc.send_signal(signal.SIGINT)  # ffmpeg finalises files on SIGINT
-                try:
-                    self.proc.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    self.proc.kill()
-                    self.proc.wait()
-            log.close()
+            try:
+                self._finalise(prev)
+            finally:
+                log.close()
 
         elapsed = time.monotonic() - start
         if failed:

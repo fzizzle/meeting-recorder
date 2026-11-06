@@ -22,10 +22,18 @@ def _load(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def dir_key(p: Path | str) -> str:
+    """A folder as one comparable string: resolved, so symlinks and relative paths match."""
+    try:
+        return str(Path(p).resolve())
+    except OSError:
+        return str(p)
+
+
 def write(out_dir: Path, **fields) -> None:
     path = _file(out_dir)
     data = _load(path) or {}
-    data.update(fields, pid=os.getpid(), dir=str(out_dir))
+    data.update(fields, pid=os.getpid(), dir=dir_key(out_dir))
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data))
@@ -54,7 +62,8 @@ def recording() -> dict | None:
 
 
 def for_dir(out_dir: Path) -> dict | None:
-    return next((s for s in read_all() if s.get("dir") == str(out_dir)), None)
+    key = dir_key(out_dir)
+    return next((s for s in read_all() if s.get("dir") and dir_key(s["dir"]) == key), None)
 
 
 def clear(out_dir: Path) -> None:

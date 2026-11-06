@@ -49,3 +49,27 @@ def test_record_allowed_while_other_meeting_processing():
     assert _recording_blocker() is None
     state.write(Path("/m/b"), phase="recording")
     assert _recording_blocker()["dir"] == "/m/b"
+
+
+def test_for_dir_matches_through_a_symlinked_meetings_dir(tmp_path):
+    real = tmp_path / "real"
+    (real / "2026-11-05_1800_x").mkdir(parents=True)
+    link = tmp_path / "Meetings"
+    link.symlink_to(real)
+    state.write(link / "2026-11-05_1800_x", phase="recording")
+    assert state.for_dir(real / "2026-11-05_1800_x")["phase"] == "recording"
+    assert state.for_dir(link / "2026-11-05_1800_x")["phase"] == "recording"
+    assert state.read_all()[0]["dir"] == str((real / "2026-11-05_1800_x").resolve())
+
+
+def test_for_dir_matches_a_relative_dir(tmp_path, monkeypatch):
+    (tmp_path / "m").mkdir()
+    monkeypatch.chdir(tmp_path)
+    state.write(Path("m"), phase="transcribing")
+    assert state.for_dir(tmp_path / "m")["phase"] == "transcribing"
+
+
+def test_stopping_meeting_is_not_recording():
+    state.write(Path("/m/a"), phase="stopping", progress="stopping…")
+    assert state.recording() is None
+    assert _recording_blocker() is None

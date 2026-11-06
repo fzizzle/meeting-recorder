@@ -7,14 +7,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from . import summary
+from . import state, summary
 
 TS_RE = re.compile(r"\[(\d{2}):(\d{2}):(\d{2})\]")
 _NAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_(\d{4})(?:_(.*))?$")
 _DUR_RE = re.compile(r"^Duration:\s*(\d{2}:\d{2}:\d{2})", re.M)
 _LABEL_RE = re.compile(r"^\*\*\[[^\]]*\].*?:\*\*\s*")
-_LIVE = {"recording": "● REC", "queued": "queued", "transcribing": "transcribing",
-         "summarizing": "summarizing"}
+_LIVE = {"recording": "● REC", "stopping": "stopping", "queued": "queued",
+         "transcribing": "transcribing", "summarizing": "summarizing"}
 _MARKERS = ("you.flac", "them.flac", "transcript.md")
 
 
@@ -61,15 +61,8 @@ def duration_of(d: Path) -> str:
     return m[1] if m else "?"
 
 
-def _key(p: Path) -> str:
-    try:
-        return str(p.resolve())
-    except OSError:
-        return str(p)
-
-
 def scan(root: Path, live: list[dict]) -> list[Meeting]:
-    phases = {_key(Path(s["dir"])): s.get("phase") for s in live if s.get("dir")}
+    phases = {state.dir_key(s["dir"]): s.get("phase") for s in live if s.get("dir")}
     found: list[tuple[datetime, Meeting]] = []
     try:
         entries = list(root.iterdir())
@@ -83,7 +76,7 @@ def scan(root: Path, live: list[dict]) -> list[Meeting]:
             sort_when = when or datetime.fromtimestamp(d.stat().st_mtime)
         except OSError:
             continue
-        phase = _LIVE.get(phases.get(_key(d)) or "")
+        phase = _LIVE.get(phases.get(state.dir_key(d)) or "")
         if phase:
             status = phase
         elif summary.displayed_summary(d):

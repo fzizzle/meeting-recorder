@@ -66,3 +66,11 @@ def test_search_ignores_speaker_label(tmp_path):
     hits = search(tmp_path, "you")
     assert [h.ts for h in hits] == ["00:00:02"]
     assert hits[0].line.startswith("**[00:00:02] Them:**")
+
+
+def test_scan_shows_a_stopping_meeting_as_stopping(meetings_root):
+    from meeting_recorder import library
+
+    live = [{"dir": str(meetings_root / "2026-11-06_1200_live"), "phase": "stopping"}]
+    [m] = [m for m in library.scan(meetings_root, live) if m.name == "live"]
+    assert m.status == "stopping"
